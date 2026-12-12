@@ -44,7 +44,7 @@ The Rust workspace now contains eight crates:
 - agent-protocol: provider-neutral agent, task, collaboration message, evidence and decision types.
 - agent-registry: capability, availability, quality and resource-aware routing.
 - collaboration-runtime: independent-analysis barrier, cross-review, bounded debate rounds, help requests, evidence-backed decisions and verification gating.
-- token-intelligence: source-aware usage ledger, model context-window checks, separately modelled provider quotas/rate limits/billing limits, budget decisions and required-context-preserving selection.
+- token-intelligence: source-aware provider/model/project/agent/task usage ledger, provenance totals, model context-window checks, separately modelled provider quotas/rate limits/billing limits, required-context-preserving selection, and atomic hierarchical budget reservations with protected reserves, settlement and cancellation (merged from PR #6 after Rust CI passed).
 - workspace-schema: project manifests, JSON Canvas parsing/validation with unknown-field preservation, safe workspace paths, card permissions and flow DAG validation.
 - github-integration: typed GitHub operations and least-privilege, operation-bound approval policy.
 - execution-policy: shared exact-scope capability grants and request-bound approval checks for agents, plugins, cards, workflows and remote workers; merged from PR #2 after Rust CI passed.
@@ -68,7 +68,7 @@ A Morphy-inspired sample workspace has been added under templates/morphy-style-w
 ## Validation status at this audit update
 
 - Rust CI run 48961854973 passed for workspace path safety, and post-merge Rust CI run 48961959037 passed after PR #3 was integrated.
-- Execution-policy PR #2, workspace path-safety PR #3 and final-component symlink guard PR #4 are merged into antigem-next. Refreshed GitHub activity PR #5 is open and validating against the latest development base.
+- Execution-policy PR #2, workspace path-safety PR #3, final-component symlink guard PR #4 and hierarchical token budgets PR #6 are merged into antigem-next. Refreshed GitHub activity PR #5 is open and validating against the latest development base.
 - Android validation previously exposed 11 failing tests: eight Codex transcript tests because recorded fixtures are absent, one OpenCode question-answer rendering expectation, and one test that incorrectly required a Bash-array script to parse as POSIX sh. The development branch now skips Codex replay tests when their recordings are absent, renders OpenCode answers as readable bullets, and validates the Termux API dispatcher with Bash. A fresh Android validation run is in progress; no successful APK artifact has yet been verified.
 - No release-signed APK, physical-device test, stable-branch merge or public release has been performed.
 
