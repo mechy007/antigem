@@ -1,0 +1,514 @@
+package ai.antigem.ui.workspace
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.BrowserUpdated
+import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Notes
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.workspace.WorkspaceNote
+import ai.antigem.data.workspace.WorkspaceStore
+import ai.antigem.domain.model.Conversation
+import ai.antigem.ui.chat.ChatViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * AntiGem's primary workspace surface. It is a native Compose screen sharing the existing chat,
+ * attachment, project, and Teams runtime rather than launching a second app or embedding Morphy.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WorkspaceScreen(
+    viewModel: ChatViewModel,
+    onOpenChat: () -> Unit,
+    onOpenTeams: () -> Unit,
+    onOpenIde: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenRun: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val notes by WorkspaceStore.notes.collectAsState()
+    val members by TeamCore.members.collectAsState()
+    val teams by TeamCore.teams.collectAsState()
+    val teamVersion by TeamCore.version.collectAsState()
+    val conversations by viewModel.conversations.collectAsState()
+    val currentConversation by viewModel.currentConversation.collectAsState()
+    val isUploading by viewModel.isUploadingAttachment.collectAsState()
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var attachmentCount by rememberSaveable { mutableIntStateOf(0) }
+    var noteDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var editingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var noteTitle by rememberSaveable { mutableStateOf("") }
+    var noteBody by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(context) { WorkspaceStore.initialize(context) }
+
+    val attachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            attachmentCount += uris.size
+            viewModel.addAttachmentsFromUris(uris, context)
+        }
+    }
+
+    fun editNote(note: WorkspaceNote?) {
+        editingNoteId = note?.id
+        noteTitle = note?.title.orEmpty()
+        noteBody = note?.body.orEmpty()
+        noteDialogOpen = true
+    }
+
+    val projectLabel = currentConversation?.workspaceUri
+        ?.takeIf { it.isNotBlank() }
+        ?.let { runCatching { ai.antigem.data.remote.HostFileUri.name(it) }.getOrNull() }
+        ?.takeIf { it.isNotBlank() }
+        ?: "No project selected"
+    val recentConversations = conversations.take(4)
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("AntiGem Workspace", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = projectLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenTeams) {
+                        Icon(Icons.Outlined.Groups, contentDescription = "Open Teams")
+                    }
+                    IconButton(onClick = onOpenChat) {
+                        Icon(Icons.Outlined.Chat, contentDescription = "Open chat")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        bottomBar = {
+            Surface(
+                tonalElevation = 3.dp,
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    if (attachmentCount > 0 || isUploading) {
+                        Text(
+                            text = if (isUploading) "Preparing attachments…" else "$attachmentCount attachment(s) added",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IconButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }) {
+                            Icon(Icons.Outlined.AttachFile, contentDescription = "Attach photos, audio, video or documents")
+                        }
+                        OutlinedTextField(
+                            value = prompt,
+                            onValueChange = { prompt = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Give your agents a task…") },
+                            minLines = 1,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(22.dp)
+                        )
+                        IconButton(
+                            enabled = prompt.isNotBlank() || attachmentCount > 0,
+                            onClick = {
+                                val message = prompt.trim().ifBlank { "Please review the attached files." }
+                                scope.launch {
+                                    if (viewModel.currentConversation.value == null) {
+                                        viewModel.startNewChat()
+                                        kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                                            viewModel.currentConversation.first { it != null }
+                                        }
+                                    }
+                                    if (viewModel.currentConversation.value != null) {
+                                        viewModel.sendMessage(message)
+                                        prompt = ""
+                                        attachmentCount = 0
+                                        onOpenChat()
+                                    } else {
+                                        ai.antigem.ui.components.AppToastHelper.showToast(
+                                            "No agent chat is ready. Open Chat and select an available agent first.",
+                                            ai.antigem.ui.components.ChatToastType.ERROR
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Send, contentDescription = "Send task to current agent")
+                        }
+                    }
+                    Text(
+                        "Uses your current provider session and AntiGem's normal attachment handling.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("One place for your work", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Chats, agents, project files, notes and tools live together. Start with one task or continue an existing conversation.",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onOpenChat) {
+                                Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open chat")
+                            }
+                            OutlinedButton(onClick = { editNote(null) }) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New note")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Workspace tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WorkspaceAction("Teams", Icons.Outlined.Groups, onOpenTeams)
+                        WorkspaceAction("Code", Icons.Outlined.Code, onOpenIde)
+                        WorkspaceAction("Terminal", Icons.Outlined.Terminal, onOpenTerminal)
+                        WorkspaceAction("Browser", Icons.Outlined.BrowserUpdated, onOpenBrowser)
+                        WorkspaceAction("Notes", Icons.Outlined.Notes, onOpenNotes)
+                        WorkspaceAction("Files", Icons.Outlined.FolderOpen, onOpenFiles)
+                        WorkspaceAction("Runs", Icons.Outlined.Send, onOpenRun)
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Your AI team", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onOpenTeams) { Text("Manage") }
+                    }
+                    ElevatedCard(shape = RoundedCornerShape(20.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (members.isEmpty()) {
+                                Text(
+                                    "No team members are configured yet. Configure members in Teams to see their live status here.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    "${members.size} member(s) · ${teams.size} team(s) · ${members.count { TeamCore.isWorking(it.id) }} working",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                members.take(6).forEach { member ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (TeamCore.isWorking(member.id))
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(member.name.take(1).uppercase(), fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(member.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                listOf(member.role, member.agent, TeamCore.stateLine(member.id))
+                                                    .filter { it.isNotBlank() }.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (members.size > 6) {
+                                    Text("And ${members.size - 6} more…", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent conversations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onOpenChat) { Text("All chats") }
+                    }
+                    if (recentConversations.isEmpty()) {
+                        Text("Your recent chats will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        recentConversations.forEach { conversation ->
+                            RecentConversationCard(
+                                conversation = conversation,
+                                onClick = {
+                                    viewModel.selectConversation(conversation.id, conversation.agent)
+                                    onOpenChat()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Workspace notes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { editNote(null) }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                }
+            }
+            if (notes.isEmpty()) {
+                item {
+                    Text(
+                        "No notes yet. Create a note to keep decisions, prompts and project context beside your agents.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                items(notes, key = { it.id }) { note ->
+                    ElevatedCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(note.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { editNote(note) }) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = "Edit note")
+                                }
+                                IconButton(onClick = { scope.launch { WorkspaceStore.deleteNote(note.id) } }) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete note")
+                                }
+                            }
+                            Text(
+                                note.body.ifBlank { "Empty note" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Notes are stored in AntiGem's private app storage. Provider credentials and private-space secrets are not copied into the workspace.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    if (noteDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { noteDialogOpen = false },
+            title = { Text(if (editingNoteId == null) "New workspace note" else "Edit workspace note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = noteTitle,
+                        onValueChange = { noteTitle = it.take(120) },
+                        label = { Text("Title") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = noteBody,
+                        onValueChange = { noteBody = it.take(30_000) },
+                        label = { Text("Note") },
+                        minLines = 4,
+                        maxLines = 8
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            WorkspaceStore.saveNote(editingNoteId, noteTitle, noteBody)
+                            noteDialogOpen = false
+                        }
+                    },
+                    enabled = noteTitle.isNotBlank() || noteBody.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { noteDialogOpen = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    OutlinedButton(onClick = onClick, shape = RoundedCornerShape(16.dp)) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label)
+    }
+}
+
+@Composable
+private fun RecentConversationCard(
+    conversation: Conversation,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Chat, contentDescription = null)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    conversation.title.ifBlank { "Untitled conversation" },
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    conversation.agent.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
