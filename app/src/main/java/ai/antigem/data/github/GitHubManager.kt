@@ -75,6 +75,45 @@ object GitHubManager {
         val language: String?
     )
 
+    data class PullRequest(
+        val number: Int,
+        val title: String,
+        val state: String,
+        val url: String,
+        val author: String?,
+        val updatedAt: String?,
+        val draft: Boolean
+    )
+
+    data class Issue(
+        val number: Int,
+        val title: String,
+        val state: String,
+        val url: String,
+        val author: String?,
+        val updatedAt: String?
+    )
+
+    data class WorkflowRun(
+        val name: String,
+        val runNumber: Int,
+        val status: String,
+        val conclusion: String?,
+        val branch: String?,
+        val url: String,
+        val createdAt: String?
+    )
+
+    data class RepositoryActivity(
+        val fullName: String,
+        val pullRequests: List<PullRequest> = emptyList(),
+        val issues: List<Issue> = emptyList(),
+        val workflowRuns: List<WorkflowRun> = emptyList(),
+        val loading: Boolean = false,
+        val error: String? = null,
+        val refreshedAt: Long? = null
+    )
+
     sealed interface Login {
         data object Idle : Login
         data object Starting : Login
@@ -110,6 +149,8 @@ object GitHubManager {
         val reposLoading: Boolean = false,
         val reposLoaded: Boolean = false,
         val reposError: String? = null,
+        /** On-demand, read-only pull request, issue and Actions overview for one repository. */
+        val repositoryActivity: RepositoryActivity? = null,
         val busy: String? = null,
         val message: String? = null,
         val isError: Boolean = false
@@ -123,6 +164,7 @@ object GitHubManager {
     private var installJob: Job? = null
     private var loginJob: Job? = null
     private var reposJob: Job? = null
+    private var repoActivityJob: Job? = null
     /** Server mode or not when [state] was last filled: switching modes makes it stale. */
     private var stateRemote: Boolean? = null
 
@@ -262,6 +304,7 @@ object GitHubManager {
         val mode = remote
         if (stateRemote != null && stateRemote != mode) {
             // another machine: drop what was known about the old one
+            repoActivityJob?.cancel()
             _state.update { State(login = it.login) }
         }
         stateRemote = mode
@@ -280,7 +323,16 @@ object GitHubManager {
             ?.removePrefix("@@$tag")?.trim()
         if (out.lineSequence().none { it.startsWith("@@GIT") }) {
             // the shell itself didn't run (no SSH, no terminal environment…)
-            _state.update { it.copy(ghInstalled = false, ghVersion = null, signedIn = false, account = null) }
+            repoActivityJob?.cancel()
+            _state.update {
+                it.copy(
+                    ghInstalled = false,
+                    ghVersion = null,
+                    signedIn = false,
+                    account = null,
+                    repositoryActivity = null
+                )
+            }
             report(out.ifBlank { L.github.manager.couldntRunCommands }.take(400), true)
             return emptyList()
         }
@@ -303,6 +355,7 @@ object GitHubManager {
                 if (st.isNotBlank() && st != "success") authProblem = entry.optString("error").ifBlank { "The saved GitHub login no longer works ($st)." }
             }
         }
+        if (!signedIn) repoActivityJob?.cancel()
         _state.update {
             it.copy(
                 gitInstalled = value("GIT") == "1",
@@ -317,6 +370,7 @@ object GitHubManager {
                 gitProtocol = gitProtocol,
                 authProblem = authProblem,
                 account = if (signedIn) it.account else null,
+                repositoryActivity = if (signedIn) it.repositoryActivity else null,
                 repos = if (signedIn) it.repos else emptyList(),
                 reposLoaded = signedIn && it.reposLoaded
             )
@@ -486,7 +540,16 @@ object GitHubManager {
         scope.launch {
             _state.update { it.copy(busy = L.github.manager.signingOut) }
             val r = shell("gh auth logout -h $HOST" + (login?.let { " -u ${q(it)}" } ?: ""), 30)
-            _state.update { it.copy(busy = null, account = null, repos = emptyList(), reposLoaded = false) }
+            repoActivityJob?.cancel()
+            _state.update {
+                it.copy(
+                    busy = null,
+                    account = null,
+                    repos = emptyList(),
+                    reposLoaded = false,
+                    repositoryActivity = null
+                )
+            }
             refreshNow()
             if (_state.value.signedIn) report(r.output.take(300).ifBlank { L.github.manager.signOutFailed }, true)
             else report(L.github.manager.signedOutOfGithub)
@@ -537,6 +600,113 @@ object GitHubManager {
             }
             _state.update { it.copy(repos = repos, reposLoading = false, reposLoaded = true) }
         }
+    }
+
+    /**
+     * Loads a small, on-demand repository dashboard using the user's existing GitHub CLI login.
+     * This is read-only: it never merges PRs, changes issues, dispatches workflows or publishes releases.
+     */
+    fun loadRepositoryActivity(repo: Repo, force: Boolean = false) {
+        if (!_state.value.signedIn) {
+            report("Sign in to GitHub to load repository activity.", true)
+            return
+        }
+        val current = _state.value.repositoryActivity
+        if (!force && current?.fullName == repo.fullName && (current.loading || current.refreshedAt != null)) return
+
+        repoActivityJob?.cancel()
+        repoActivityJob = scope.launch {
+            _state.update {
+                it.copy(repositoryActivity = RepositoryActivity(fullName = repo.fullName, loading = true))
+            }
+
+            val base = "repos/${repo.fullName}"
+            val pulls = shell(
+                "gh api ${q("$base/pulls?state=open&per_page=10")} --jq ${q("map({number, title, state, html_url, updated_at, author: .user.login, draft})")}",
+                60
+            )
+            val issues = shell(
+                "gh api ${q("$base/issues?state=open&per_page=10")} --jq ${q("map(select(has(\"pull_request\") | not) | {number, title, state, html_url, updated_at, author: .user.login})")}",
+                60
+            )
+            val runs = shell(
+                "gh api ${q("$base/actions/runs?per_page=5")} --jq ${q(".workflow_runs | map({name, run_number, status, conclusion, head_branch, html_url, created_at})")}",
+                60
+            )
+
+            val errors = buildList {
+                if (pulls.exitCode != 0) add("Pull requests: ${pulls.output.lineSequence().lastOrNull { it.isNotBlank() } ?: "request failed"}")
+                if (issues.exitCode != 0) add("Issues: ${issues.output.lineSequence().lastOrNull { it.isNotBlank() } ?: "request failed"}")
+                if (runs.exitCode != 0) add("Actions: ${runs.output.lineSequence().lastOrNull { it.isNotBlank() } ?: "request failed"}")
+            }
+
+            val activity = RepositoryActivity(
+                fullName = repo.fullName,
+                pullRequests = if (pulls.exitCode == 0) parsePullRequests(pulls.output) else emptyList(),
+                issues = if (issues.exitCode == 0) parseIssues(issues.output) else emptyList(),
+                workflowRuns = if (runs.exitCode == 0) parseWorkflowRuns(runs.output) else emptyList(),
+                loading = false,
+                error = errors.takeIf { it.isNotEmpty() }?.joinToString("\n"),
+                refreshedAt = System.currentTimeMillis()
+            )
+            _state.update { it.copy(repositoryActivity = activity) }
+        }
+    }
+
+    private fun parsePullRequests(output: String): List<PullRequest> {
+        val array = parseJsonArray(output) ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val url = item.optString("html_url").takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+            PullRequest(
+                number = item.optInt("number"),
+                title = item.optString("title"),
+                state = item.optString("state"),
+                url = url,
+                author = item.optString("author").takeIf { it.isNotBlank() && it != "null" },
+                updatedAt = item.optString("updated_at").takeIf { it.isNotBlank() && it != "null" },
+                draft = item.optBoolean("draft")
+            )
+        }
+    }
+
+    private fun parseIssues(output: String): List<Issue> {
+        val array = parseJsonArray(output) ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val url = item.optString("html_url").takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+            Issue(
+                number = item.optInt("number"),
+                title = item.optString("title"),
+                state = item.optString("state"),
+                url = url,
+                author = item.optString("author").takeIf { it.isNotBlank() && it != "null" },
+                updatedAt = item.optString("updated_at").takeIf { it.isNotBlank() && it != "null" }
+            )
+        }
+    }
+
+    private fun parseWorkflowRuns(output: String): List<WorkflowRun> {
+        val array = parseJsonArray(output) ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val url = item.optString("html_url").takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+            WorkflowRun(
+                name = item.optString("name").ifBlank { "GitHub Actions" },
+                runNumber = item.optInt("run_number"),
+                status = item.optString("status").ifBlank { "unknown" },
+                conclusion = item.optString("conclusion").takeIf { it.isNotBlank() && it != "null" },
+                branch = item.optString("head_branch").takeIf { it.isNotBlank() && it != "null" },
+                url = url,
+                createdAt = item.optString("created_at").takeIf { it.isNotBlank() && it != "null" }
+            )
+        }
+    }
+
+    private fun parseJsonArray(output: String): JSONArray? {
+        val start = output.indexOf('[')
+        if (start < 0) return null
+        return runCatching { JSONArray(output.substring(start)) }.getOrNull()
     }
 
     // ---------------- for Jarvis (waits for the result) ----------------
