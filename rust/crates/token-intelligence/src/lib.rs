@@ -603,6 +603,8 @@ pub struct BudgetReservation {
     pub id: String,
     pub scope: UsageScope,
     pub reserved_tokens: u64,
+    /// Exact accounts charged when the reservation was created; later account changes cannot corrupt settlement.
+    pub account_ids: Vec<String>,
     pub created_at_ms: TimestampMillis,
 }
 
@@ -666,6 +668,7 @@ impl BudgetController {
         }
         let requested_tokens = estimate.total().ok_or(BudgetControllerError::CounterOverflow)?;
         let mut updates = Vec::new();
+        let mut account_ids = Vec::new();
         for account in self.accounts.values() {
             if !account.scope.matches(&scope) {
                 continue;
@@ -686,6 +689,7 @@ impl BudgetController {
             }
             updates.push((account.id.clone(), account.reserved_tokens.checked_add(requested_tokens)
                 .ok_or(BudgetControllerError::CounterOverflow)?));
+            account_ids.push(account.id.clone());
         }
         for (account_id, reserved_tokens) in updates {
             if let Some(account) = self.accounts.get_mut(&account_id) {
@@ -696,6 +700,7 @@ impl BudgetController {
             id: id.clone(),
             scope,
             reserved_tokens: requested_tokens,
+            account_ids,
             created_at_ms: now_ms,
         };
         self.reservations.insert(id, reservation.clone());
@@ -713,10 +718,9 @@ impl BudgetController {
             .cloned()
             .ok_or_else(|| BudgetControllerError::UnknownReservation(reservation_id.to_owned()))?;
         let mut updates = Vec::new();
-        for account in self.accounts.values() {
-            if !account.scope.matches(&reservation.scope) {
-                continue;
-            }
+        for account_id in &reservation.account_ids {
+            let account = self.accounts.get(account_id)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account_id.clone()))?;
             let reserved = account.reserved_tokens.checked_sub(reservation.reserved_tokens)
                 .ok_or_else(|| BudgetControllerError::ReservationInvariant(account.id.clone()))?;
             let used = account.used_tokens.checked_add(actual_tokens)
@@ -738,12 +742,12 @@ impl BudgetController {
             .cloned()
             .ok_or_else(|| BudgetControllerError::UnknownReservation(reservation_id.to_owned()))?;
         let mut updates = Vec::new();
-        for account in self.accounts.values() {
-            if account.scope.matches(&reservation.scope) {
-                let reserved = account.reserved_tokens.checked_sub(reservation.reserved_tokens)
-                    .ok_or_else(|| BudgetControllerError::ReservationInvariant(account.id.clone()))?;
-                updates.push((account.id.clone(), reserved));
-            }
+        for account_id in &reservation.account_ids {
+            let account = self.accounts.get(account_id)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account_id.clone()))?;
+            let reserved = account.reserved_tokens.checked_sub(reservation.reserved_tokens)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account.id.clone()))?;
+            updates.push((account.id.clone(), reserved));
         }
         for (account_id, reserved) in updates {
             if let Some(account) = self.accounts.get_mut(&account_id) {
@@ -1128,6 +1132,38 @@ mod tests {
         controller.cancel("r1").unwrap();
         assert_eq!(controller.remaining_tokens("agent-cap"), Some(700));
         assert!(controller.reservations().is_empty());
+    }
+
+    #[test]
+    fn settlement_uses_the_accounts_captured_when_reserving() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "initial".into(),
+            scope: BudgetScope { project_id: Some("p".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 0,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+        let scope = UsageScope {
+            provider_id: "provider".into(),
+            model_id: "model".into(),
+            project_id: Some("p".into()),
+            agent_id: None,
+            task_id: None,
+        };
+        controller.reserve("r", scope, TokenEstimate { input_tokens: 100, output_tokens: 0 }, 1).unwrap();
+        controller.add_account(BudgetAccount {
+            id: "added-later".into(),
+            scope: BudgetScope { project_id: Some("p".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 0,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+        controller.settle("r", 90).unwrap();
+        assert_eq!(controller.accounts()["initial"].used_tokens, 90);
+        assert_eq!(controller.accounts()["added-later"].used_tokens, 0);
     }
 
     #[test]
