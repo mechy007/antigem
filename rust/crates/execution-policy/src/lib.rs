@@ -27,7 +27,7 @@ pub struct Actor {
     pub kind: ActorKind,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     WorkspaceRead,
@@ -188,6 +188,7 @@ pub enum Authorization {
     DeniedNoGrant,
     DeniedExpiredGrant,
     DeniedUntrustedGrant,
+    DeniedInvalidGrant,
     DeniedInvalidApproval,
 }
 
@@ -227,6 +228,11 @@ pub fn authorize(
 
     if !grant.issued_by_user {
         return Authorization::DeniedUntrustedGrant;
+    }
+    if grant.issued_at_ms > now_ms
+        || grant.expires_at_ms.is_some_and(|expiry| expiry <= grant.issued_at_ms)
+    {
+        return Authorization::DeniedInvalidGrant;
     }
 
     match grant.expires_at_ms {
@@ -354,6 +360,25 @@ mod tests {
         assert_eq!(
             authorize(&Policy::default(), &request, &[untrusted], None, 200),
             Authorization::DeniedUntrustedGrant
+        );
+    }
+
+    #[test]
+    fn future_or_internally_invalid_grants_fail_closed() {
+        let request = request(Capability::WorkspaceRead, RiskLevel::Low, true);
+        let mut future = grant(&request);
+        future.issued_at_ms = 300;
+        assert_eq!(
+            authorize(&Policy::default(), &request, &[future], None, 200),
+            Authorization::DeniedInvalidGrant
+        );
+
+        let mut inverted = grant(&request);
+        inverted.issued_at_ms = 400;
+        inverted.expires_at_ms = Some(300);
+        assert_eq!(
+            authorize(&Policy::default(), &request, &[inverted], None, 500),
+            Authorization::DeniedInvalidGrant
         );
     }
 
