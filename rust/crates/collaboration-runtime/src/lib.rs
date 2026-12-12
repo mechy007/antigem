@@ -65,9 +65,14 @@ pub struct VerificationResult {
 pub enum CollaborationError {
     NoParticipants,
     UnknownAgent(String),
-    WrongPhase { expected: CollaborationPhase, actual: CollaborationPhase },
+    WrongPhase {
+        expected: CollaborationPhase,
+        actual: CollaborationPhase,
+    },
     DuplicateAnalysis(String),
-    MissingIndependentAnalyses { missing: Vec<String> },
+    MissingIndependentAnalyses {
+        missing: Vec<String>,
+    },
     EmptyContent,
     InvalidHelpTarget,
     SelfReview,
@@ -117,7 +122,9 @@ impl CollaborationSession {
         let mut seen = HashSet::new();
         for participant in &participants {
             if !seen.insert(participant.as_str().to_owned()) {
-                return Err(CollaborationError::UnknownAgent(participant.as_str().to_owned()));
+                return Err(CollaborationError::UnknownAgent(
+                    participant.as_str().to_owned(),
+                ));
             }
         }
         Ok(Self {
@@ -195,7 +202,9 @@ impl CollaborationSession {
             return Err(CollaborationError::EmptyContent);
         }
         if self.analyses.contains_key(agent_id.as_str()) {
-            return Err(CollaborationError::DuplicateAnalysis(agent_id.as_str().to_owned()));
+            return Err(CollaborationError::DuplicateAnalysis(
+                agent_id.as_str().to_owned(),
+            ));
         }
         self.analyses.insert(
             agent_id.as_str().to_owned(),
@@ -369,7 +378,8 @@ impl CollaborationSession {
         for recipient in &message.recipient_ids {
             self.require_participant(recipient)?;
         }
-        if message.project_id != self.project_id || message.task_id.as_ref() != Some(&self.task_id) {
+        if message.project_id != self.project_id || message.task_id.as_ref() != Some(&self.task_id)
+        {
             return Err(CollaborationError::InvalidDecision);
         }
         self.messages.push(message);
@@ -400,7 +410,10 @@ impl CollaborationSession {
     }
 
     fn ensure_not_terminal(&self) -> Result<(), CollaborationError> {
-        if matches!(self.phase, CollaborationPhase::Completed | CollaborationPhase::Blocked) {
+        if matches!(
+            self.phase,
+            CollaborationPhase::Completed | CollaborationPhase::Blocked
+        ) {
             Err(CollaborationError::AlreadyTerminal)
         } else {
             Ok(())
@@ -411,8 +424,14 @@ impl CollaborationSession {
 fn has_provenance(evidence: &[EvidenceReference]) -> bool {
     evidence.iter().any(|item| {
         item.artifact_id.is_some()
-            || item.source_uri.as_ref().is_some_and(|value| !value.trim().is_empty())
-            || item.sha256.as_ref().is_some_and(|value| !value.trim().is_empty())
+            || item
+                .source_uri
+                .as_ref()
+                .is_some_and(|value| !value.trim().is_empty())
+            || item
+                .sha256
+                .as_ref()
+                .is_some_and(|value| !value.trim().is_empty())
     })
 }
 
@@ -447,7 +466,9 @@ mod tests {
     #[test]
     fn independent_analyses_are_hidden_until_every_participant_submits() {
         let mut session = session();
-        session.submit_initial_analysis(id("agent-a"), "analysis a".into(), vec![], 1).unwrap();
+        session
+            .submit_initial_analysis(id("agent-a"), "analysis a".into(), vec![], 1)
+            .unwrap();
         assert_eq!(session.visible_analyses(&id("agent-a")).len(), 1);
         assert!(session.visible_analyses(&id("agent-b")).is_empty());
         assert!(matches!(
@@ -455,7 +476,9 @@ mod tests {
             Err(CollaborationError::MissingIndependentAnalyses { .. })
         ));
 
-        session.submit_initial_analysis(id("agent-b"), "analysis b".into(), vec![], 2).unwrap();
+        session
+            .submit_initial_analysis(id("agent-b"), "analysis b".into(), vec![], 2)
+            .unwrap();
         session.begin_collaboration().unwrap();
         assert_eq!(session.visible_analyses(&id("agent-a")).len(), 2);
     }
@@ -463,22 +486,46 @@ mod tests {
     #[test]
     fn agents_can_request_help_during_execution() {
         let mut session = session();
-        session.submit_initial_analysis(id("agent-a"), "a".into(), vec![], 1).unwrap();
-        session.submit_initial_analysis(id("agent-b"), "b".into(), vec![], 2).unwrap();
+        session
+            .submit_initial_analysis(id("agent-a"), "a".into(), vec![], 1)
+            .unwrap();
+        session
+            .submit_initial_analysis(id("agent-b"), "b".into(), vec![], 2)
+            .unwrap();
         session.begin_collaboration().unwrap();
         session.begin_peer_review().unwrap();
         session.proceed_to_decision_without_debate().unwrap();
-        session.record_decision(id("decision"), "option".into(), "reason".into(), evidence(), vec![], 3).unwrap();
+        session
+            .record_decision(
+                id("decision"),
+                "option".into(),
+                "reason".into(),
+                evidence(),
+                vec![],
+                3,
+            )
+            .unwrap();
         session.begin_execution().unwrap();
-        session.request_help(id("agent-a"), id("agent-b"), "Please inspect the failing test".into(), 4).unwrap();
+        session
+            .request_help(
+                id("agent-a"),
+                id("agent-b"),
+                "Please inspect the failing test".into(),
+                4,
+            )
+            .unwrap();
         assert_eq!(session.help_requests().len(), 1);
     }
 
     #[test]
     fn decisions_and_completion_require_evidence_and_debate_is_bounded() {
         let mut session = session();
-        session.submit_initial_analysis(id("agent-a"), "a".into(), vec![], 1).unwrap();
-        session.submit_initial_analysis(id("agent-b"), "b".into(), vec![], 2).unwrap();
+        session
+            .submit_initial_analysis(id("agent-a"), "a".into(), vec![], 1)
+            .unwrap();
+        session
+            .submit_initial_analysis(id("agent-b"), "b".into(), vec![], 2)
+            .unwrap();
         session.begin_collaboration().unwrap();
         session.begin_peer_review().unwrap();
         session.begin_debate("which design?".into()).unwrap();
@@ -486,10 +533,26 @@ mod tests {
         session.finish_debate().unwrap();
         assert_eq!(session.active_debate_topic(), None);
         assert!(matches!(
-            session.record_decision(id("decision"), "option".into(), "reason".into(), vec![], vec![], 3),
+            session.record_decision(
+                id("decision"),
+                "option".into(),
+                "reason".into(),
+                vec![],
+                vec![],
+                3
+            ),
             Err(CollaborationError::MissingDecisionEvidence)
         ));
-        session.record_decision(id("decision"), "option".into(), "reason".into(), evidence(), vec![], 3).unwrap();
+        session
+            .record_decision(
+                id("decision"),
+                "option".into(),
+                "reason".into(),
+                evidence(),
+                vec![],
+                3,
+            )
+            .unwrap();
         session.begin_execution().unwrap();
         session.begin_verification().unwrap();
         assert!(matches!(

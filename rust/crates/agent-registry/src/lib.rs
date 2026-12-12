@@ -53,7 +53,10 @@ fn ratio_headroom(limit: u64, required: u64) -> u16 {
 }
 
 /// Returns eligible agents sorted by deterministic score and stable ID tie-breaker.
-pub fn rank_agents(offers: &[AgentOffer], task: &TaskProfile) -> Result<Vec<RankedAgent>, RegistryError> {
+pub fn rank_agents(
+    offers: &[AgentOffer],
+    task: &TaskProfile,
+) -> Result<Vec<RankedAgent>, RegistryError> {
     let mut ranked = Vec::new();
 
     for offer in offers {
@@ -67,7 +70,11 @@ pub fn rank_agents(offers: &[AgentOffer], task: &TaskProfile) -> Result<Vec<Rank
         if task.excluded_providers.contains(&descriptor.provider_id) {
             continue;
         }
-        if !task.required_capabilities.iter().all(|required| descriptor.capabilities.contains(required)) {
+        if !task
+            .required_capabilities
+            .iter()
+            .all(|required| descriptor.capabilities.contains(required))
+        {
             continue;
         }
 
@@ -105,9 +112,13 @@ pub fn rank_agents(offers: &[AgentOffer], task: &TaskProfile) -> Result<Vec<Rank
     }
 
     ranked.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| a.offer.descriptor.id.as_str().cmp(b.offer.descriptor.id.as_str()))
+        b.score.cmp(&a.score).then_with(|| {
+            a.offer
+                .descriptor
+                .id
+                .as_str()
+                .cmp(b.offer.descriptor.id.as_str())
+        })
     });
     Ok(ranked)
 }
@@ -156,14 +167,22 @@ mod tests {
     use agent_protocol::AgentCapability;
     use antigem_core::StableId;
 
-    fn offer(id: &str, provider: &str, quality: u16, availability: AgentAvailability) -> AgentOffer {
+    fn offer(
+        id: &str,
+        provider: &str,
+        quality: u16,
+        availability: AgentAvailability,
+    ) -> AgentOffer {
         AgentOffer {
             descriptor: AgentDescriptor {
                 id: StableId::new(id).unwrap(),
                 provider_id: provider.to_owned(),
                 model_id: "model".to_owned(),
                 display_name: id.to_owned(),
-                capabilities: vec![AgentCapability::Research, AgentCapability::SoftwareEngineering],
+                capabilities: vec![
+                    AgentCapability::Research,
+                    AgentCapability::SoftwareEngineering,
+                ],
                 availability,
                 context_window_tokens: Some(32_000),
             },
@@ -195,7 +214,8 @@ mod tests {
         incapable.descriptor.capabilities.clear();
         let eligible = offer("eligible", "p4", 700, AgentAvailability::Available);
 
-        let ranked = rank_agents(&[offline, limited, incapable, eligible.clone()], &profile()).unwrap();
+        let ranked =
+            rank_agents(&[offline, limited, incapable, eligible.clone()], &profile()).unwrap();
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].offer.descriptor.id, eligible.descriptor.id);
     }
@@ -209,7 +229,8 @@ mod tests {
                 offer("c", "provider-2", 900, AgentAvailability::Available),
             ],
             &profile(),
-        ).unwrap();
+        )
+        .unwrap();
         let selected = select_team(&ranked, &profile());
         assert_eq!(selected.len(), 3);
         assert_eq!(selected[0].offer.descriptor.provider_id, "provider-1");
@@ -221,7 +242,9 @@ mod tests {
         let mut candidate = offer("a", "p", 900, AgentAvailability::Available);
         candidate.descriptor.context_window_tokens = None;
         candidate.remaining_budget_tokens = None;
-        assert!(rank_agents(&[candidate.clone()], &profile()).unwrap().is_empty());
+        assert!(rank_agents(&[candidate.clone()], &profile())
+            .unwrap()
+            .is_empty());
 
         let mut task = profile();
         task.allow_unknown_context_window = true;

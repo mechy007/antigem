@@ -63,8 +63,12 @@ pub enum GitHubCapability {
 #[serde(rename_all = "snake_case")]
 pub enum GitHubOperation {
     ReadRepository,
-    CreateBranch { branch: String },
-    PushBranch { branch: String },
+    CreateBranch {
+        branch: String,
+    },
+    PushBranch {
+        branch: String,
+    },
     ReadIssues,
     CreateIssue,
     ReadPullRequests,
@@ -73,8 +77,14 @@ pub enum GitHubOperation {
     ReadChecks,
     ReadActions,
     DownloadArtifact,
-    MergePullRequest { base_branch: String, head_sha: String },
-    PublishRelease { tag: String, commit_sha: String },
+    MergePullRequest {
+        base_branch: String,
+        head_sha: String,
+    },
+    PublishRelease {
+        tag: String,
+        commit_sha: String,
+    },
 }
 
 impl GitHubOperation {
@@ -98,7 +108,10 @@ impl GitHubOperation {
         match self {
             Self::MergePullRequest { .. } | Self::PublishRelease { .. } => true,
             Self::PushBranch { branch } => {
-                matches!(branch.to_ascii_lowercase().as_str(), "main" | "master" | "standalone")
+                matches!(
+                    branch.to_ascii_lowercase().as_str(),
+                    "main" | "master" | "standalone"
+                )
             }
             _ => false,
         }
@@ -151,9 +164,9 @@ pub fn authorize(
     now_ms: u64,
 ) -> Authorization {
     let capability = operation.required_capability();
-    let matching_grant = grants.iter().find(|grant| {
-        grant.repository == *repository && grant.capability == capability
-    });
+    let matching_grant = grants
+        .iter()
+        .find(|grant| grant.repository == *repository && grant.capability == capability);
 
     let Some(grant) = matching_grant else {
         return Authorization::DeniedMissingCapability;
@@ -206,16 +219,26 @@ mod tests {
 
     #[test]
     fn ordinary_branch_creation_needs_only_the_branch_scope() {
-        let operation = GitHubOperation::CreateBranch { branch: "feature/canvas".into() };
+        let operation = GitHubOperation::CreateBranch {
+            branch: "feature/canvas".into(),
+        };
         assert_eq!(
-            authorize(&repo(), &operation, &[grant(GitHubCapability::WriteBranch)], None, 1),
+            authorize(
+                &repo(),
+                &operation,
+                &[grant(GitHubCapability::WriteBranch)],
+                None,
+                1
+            ),
             Authorization::Allowed
         );
     }
 
     #[test]
     fn stable_push_and_pull_request_merge_require_operation_bound_approval() {
-        let push = GitHubOperation::PushBranch { branch: "standalone".into() };
+        let push = GitHubOperation::PushBranch {
+            branch: "standalone".into(),
+        };
         let grants = [grant(GitHubCapability::WriteBranch)];
         assert_eq!(
             authorize(&repo(), &push, &grants, None, 1),
@@ -228,7 +251,10 @@ mod tests {
             approved_by_user: true,
             expires_at_ms: 5_000,
         };
-        assert_eq!(authorize(&repo(), &push, &grants, Some(&approval), 1), Authorization::Allowed);
+        assert_eq!(
+            authorize(&repo(), &push, &grants, Some(&approval), 1),
+            Authorization::Allowed
+        );
 
         let merge = GitHubOperation::MergePullRequest {
             base_branch: "standalone".into(),
@@ -258,7 +284,10 @@ mod tests {
     #[test]
     fn missing_or_expired_permissions_fail_closed() {
         let operation = GitHubOperation::ReadRepository;
-        assert_eq!(authorize(&repo(), &operation, &[], None, 1), Authorization::DeniedMissingCapability);
+        assert_eq!(
+            authorize(&repo(), &operation, &[], None, 1),
+            Authorization::DeniedMissingCapability
+        );
 
         let expired = CapabilityGrant {
             repository: repo(),

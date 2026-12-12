@@ -30,7 +30,10 @@ impl WorkspacePath {
         if value.contains('\\') {
             return Err(WorkspacePathError::BackslashNotNormalized);
         }
-        if value.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        if value
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        {
             return Err(WorkspacePathError::TraversalOrEmptyComponent);
         }
         Ok(Self(value))
@@ -158,8 +161,14 @@ pub enum CanvasValidationError {
     DuplicateNodeId(String),
     DuplicateEdgeId(String),
     InvalidGeometry(String),
-    MissingNodeReference { edge_id: String, node_id: String },
-    UnsafeFileReference { node_id: String, reason: WorkspacePathError },
+    MissingNodeReference {
+        edge_id: String,
+        node_id: String,
+    },
+    UnsafeFileReference {
+        node_id: String,
+        reason: WorkspacePathError,
+    },
 }
 
 impl CanvasDocument {
@@ -304,7 +313,10 @@ impl FlowDefinition {
             }
             graph.insert(
                 id,
-                step.depends_on.iter().map(|dependency| dependency.as_str().to_owned()).collect(),
+                step.depends_on
+                    .iter()
+                    .map(|dependency| dependency.as_str().to_owned())
+                    .collect(),
             );
         }
 
@@ -319,7 +331,10 @@ impl FlowDefinition {
                         dependency: dependency.clone(),
                     });
                 }
-                dependents.entry(dependency.clone()).or_default().push(step.clone());
+                dependents
+                    .entry(dependency.clone())
+                    .or_default()
+                    .push(step.clone());
             }
         }
 
@@ -343,7 +358,10 @@ impl FlowDefinition {
             }
         }
         if visited != graph.len() {
-            let cycle = indegree.iter().find_map(|(step, count)| (*count > 0).then_some(step.clone())).unwrap_or_default();
+            let cycle = indegree
+                .iter()
+                .find_map(|(step, count)| (*count > 0).then_some(step.clone()))
+                .unwrap_or_default();
             return Err(FlowValidationError::CycleDetected(cycle));
         }
         Ok(())
@@ -430,7 +448,10 @@ mod tests {
             id: StableId::new(id).unwrap(),
             title: id.to_owned(),
             kind: FlowStepKind::Agent,
-            depends_on: depends_on.iter().map(|dep| StableId::new(*dep).unwrap()).collect(),
+            depends_on: depends_on
+                .iter()
+                .map(|dep| StableId::new(*dep).unwrap())
+                .collect(),
             config: BTreeMap::new(),
         };
         let flow = FlowDefinition {
@@ -438,7 +459,10 @@ mod tests {
             name: "demo".into(),
             steps: vec![step("a", &["b"]), step("b", &["a"])],
         };
-        assert!(matches!(flow.validate(), Err(FlowValidationError::CycleDetected(_))));
+        assert!(matches!(
+            flow.validate(),
+            Err(FlowValidationError::CycleDetected(_))
+        ));
         let dag = FlowDefinition {
             id: StableId::new("flow").unwrap(),
             name: "demo".into(),
@@ -456,6 +480,9 @@ mod tests {
             capabilities: vec![],
             network_hosts: vec!["example.com".into()],
         };
-        assert_eq!(card.validate(), Err(CardValidationError::NetworkHostWithoutCapability));
+        assert_eq!(
+            card.validate(),
+            Err(CardValidationError::NetworkHostWithoutCapability)
+        );
     }
 }
