@@ -2,7 +2,7 @@
 
 This workspace is an additive foundation for migrating shared domain logic out of the Android/Kotlin and Go components over time.
 
-It is intentionally separate from the existing Gradle and Go workspaces. The current APK does not link these crates yet. No existing provider, database, screen, terminal, bridge or automation path is replaced by this initial Rust layer.
+The Rust workspace remains independently testable and is now linked into Android builds through the additive `antigem-android-bridge` JNI crate. The existing Go bridge and provider integrations remain in place; this is an incremental integration, not a wholesale replacement.
 
 ## Crates
 
@@ -13,7 +13,7 @@ It is intentionally separate from the existing Gradle and Go workspaces. The cur
 - token-intelligence: provider/model/project/agent/task usage records with provenance, context-window and provider-quota checks, deterministic context selection, and atomic hierarchical budget reservations with settlement/cancellation.
 - workspace-schema: portable project manifests, JSON Canvas interchange, card capability declarations and safe flow graphs.
 - github-integration: typed repository operations, least-privilege scopes and exact-operation approval checks.
-- execution-policy: one exact-scope capability and user-approval policy for agents, plugins, cards, workflows and remote workers.
+- execution-policy: one exact-scope capability and user-approval policy for agents, plugins, cards, workflows and remote workers.\n- antigem-android-bridge: JNI boundary that packages the portable token/context policy into Android and exposes a native runtime health probe.
 
 ## Local checks
 
