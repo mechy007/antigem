@@ -80,8 +80,13 @@ pub struct RequestEnvelope {
 pub enum ProviderLimitDecision {
     Allow,
     AllowWithUnknownLimit,
-    ReduceInput { max_input_tokens: u64 },
-    Pause { metric: ProviderLimitMetric, reason: LimitPauseReason },
+    ReduceInput {
+        max_input_tokens: u64,
+    },
+    Pause {
+        metric: ProviderLimitMetric,
+        reason: LimitPauseReason,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -113,23 +118,31 @@ pub fn evaluate_provider_limit(
     let required = match snapshot.metric {
         ProviderLimitMetric::InputTokens => request.input_tokens,
         ProviderLimitMetric::OutputTokens => request.output_tokens,
-        ProviderLimitMetric::TotalTokens => match request.input_tokens.checked_add(request.output_tokens) {
-            Some(value) => value,
-            None => return ProviderLimitDecision::Pause {
-                metric: snapshot.metric.clone(),
-                reason: LimitPauseReason::RequestExceedsRemaining,
-            },
-        },
+        ProviderLimitMetric::TotalTokens => {
+            match request.input_tokens.checked_add(request.output_tokens) {
+                Some(value) => value,
+                None => {
+                    return ProviderLimitDecision::Pause {
+                        metric: snapshot.metric.clone(),
+                        reason: LimitPauseReason::RequestExceedsRemaining,
+                    }
+                }
+            }
+        }
         ProviderLimitMetric::Requests => request.request_count,
         ProviderLimitMetric::CostMicrosUsd => match request.estimated_cost_micros_usd {
             Some(value) => value,
-            None => return match unknown_policy {
-                UnknownLimitPolicy::Pause => ProviderLimitDecision::Pause {
-                    metric: snapshot.metric.clone(),
-                    reason: LimitPauseReason::UnknownCostEstimate,
-                },
-                UnknownLimitPolicy::AllowWithWarning => ProviderLimitDecision::AllowWithUnknownLimit,
-            },
+            None => {
+                return match unknown_policy {
+                    UnknownLimitPolicy::Pause => ProviderLimitDecision::Pause {
+                        metric: snapshot.metric.clone(),
+                        reason: LimitPauseReason::UnknownCostEstimate,
+                    },
+                    UnknownLimitPolicy::AllowWithWarning => {
+                        ProviderLimitDecision::AllowWithUnknownLimit
+                    }
+                }
+            }
         },
     };
 
@@ -591,7 +604,9 @@ mod tests {
             provider_id: "provider-a".into(),
             model_id: Some("model-x".into()),
             metric: ProviderLimitMetric::TotalTokens,
-            window: ProviderLimitWindow::Rolling { window_millis: 60_000 },
+            window: ProviderLimitWindow::Rolling {
+                window_millis: 60_000,
+            },
             limit: Some(1_000),
             remaining: Some(700),
             resets_at_ms: Some(60_000),
@@ -600,7 +615,9 @@ mod tests {
         };
         assert_eq!(
             evaluate_provider_limit(&quota, request, UnknownLimitPolicy::Pause),
-            ProviderLimitDecision::ReduceInput { max_input_tokens: 600 }
+            ProviderLimitDecision::ReduceInput {
+                max_input_tokens: 600
+            }
         );
     }
 
@@ -625,7 +642,10 @@ mod tests {
         };
         assert!(matches!(
             evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::Pause),
-            ProviderLimitDecision::Pause { reason: LimitPauseReason::UnknownRemaining, .. }
+            ProviderLimitDecision::Pause {
+                reason: LimitPauseReason::UnknownRemaining,
+                ..
+            }
         ));
         assert_eq!(
             evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::AllowWithWarning),

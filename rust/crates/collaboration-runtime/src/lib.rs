@@ -66,7 +66,9 @@ pub enum CollaborationError {
     NoParticipants,
     UnknownAgent(String),
     DuplicateParticipant(String),
-    MissingPeerReviews { unreviewed_subjects: Vec<String> },
+    MissingPeerReviews {
+        unreviewed_subjects: Vec<String>,
+    },
     WrongPhase {
         expected: CollaborationPhase,
         actual: CollaborationPhase,
@@ -396,22 +398,23 @@ impl CollaborationSession {
             return Ok(());
         }
 
-        let unreviewed_subjects: Vec<String> = self
-            .participants
-            .iter()
-            .filter(|subject| {
-                !self
-                    .reviews
-                    .iter()
-                    .any(|review| review.subject_id == **subject && review.reviewer_id != **subject)
-            })
-            .map(|subject| subject.as_str().to_owned())
-            .collect();
+        let unreviewed_subjects: Vec<String> =
+            self.participants
+                .iter()
+                .filter(|subject| {
+                    !self.reviews.iter().any(|review| {
+                        review.subject_id == **subject && review.reviewer_id != **subject
+                    })
+                })
+                .map(|subject| subject.as_str().to_owned())
+                .collect();
 
         if unreviewed_subjects.is_empty() {
             Ok(())
         } else {
-            Err(CollaborationError::MissingPeerReviews { unreviewed_subjects })
+            Err(CollaborationError::MissingPeerReviews {
+                unreviewed_subjects,
+            })
         }
     }
 
