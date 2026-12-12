@@ -295,10 +295,16 @@ impl CollaborationSession {
         Ok(self.debate_rounds)
     }
 
+    /// Ends this round. Returns to peer review when another bounded debate round remains.
+    /// Once the configured limit is reached, the session advances to the decision phase.
     pub fn finish_debate(&mut self) -> Result<(), CollaborationError> {
         self.require_phase(CollaborationPhase::Debate)?;
         self.active_debate_topic = None;
-        self.phase = CollaborationPhase::Decision;
+        self.phase = if self.debate_rounds < self.max_debate_rounds {
+            CollaborationPhase::PeerReview
+        } else {
+            CollaborationPhase::Decision
+        };
         Ok(())
     }
 
@@ -597,6 +603,14 @@ mod tests {
         assert_eq!(session.active_debate_topic(), Some("which design?"));
         session.finish_debate().unwrap();
         assert_eq!(session.active_debate_topic(), None);
+        assert_eq!(*session.phase(), CollaborationPhase::PeerReview);
+        assert_eq!(session.begin_debate("resolve remaining concern".into()).unwrap(), 2);
+        session.finish_debate().unwrap();
+        assert_eq!(*session.phase(), CollaborationPhase::Decision);
+        assert!(matches!(
+            session.begin_debate("a third round is not permitted".into()),
+            Err(CollaborationError::WrongPhase { .. })
+        ));
         assert!(matches!(
             session.record_decision(
                 id("decision"),
