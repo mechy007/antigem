@@ -1,0 +1,89 @@
+{
+  "nodes": [
+    {
+      "id": "objective",
+      "type": "text",
+      "x": 40,
+      "y": 40,
+      "width": 460,
+      "height": 190,
+      "text": "# Project objective\n\nDescribe what you want to create, who it helps, and what a successful result looks like.\n\n## Constraints\n- Device and environment\n- Available budget and services\n- Privacy and permission boundaries"
+    },
+    {
+      "id": "plan",
+      "type": "text",
+      "x": 570,
+      "y": 40,
+      "width": 460,
+      "height": 190,
+      "text": "# Team plan\n\nThe coordinator decomposes the objective into tasks. Assign agents by declared capability, current availability, quality and resource limits."
+    },
+    {
+      "id": "workflow",
+      "type": "file",
+      "x": 40,
+      "y": 310,
+      "width": 460,
+      "height": 170,
+      "file": "flows/build-and-verify.flow.json",
+      "label": "Build and verification flow"
+    },
+    {
+      "id": "evidence",
+      "type": "text",
+      "x": 570,
+      "y": 310,
+      "width": 460,
+      "height": 170,
+      "text": "# Evidence and decisions\n\nLink test reports, source references, screenshots, benchmarks and reviewer findings. Record disagreements and why the selected approach won."
+    },
+    {
+      "id": "delivery",
+      "type": "text",
+      "x": 1100,
+      "y": 180,
+      "width": 420,
+      "height": 190,
+      "text": "# Delivery\n\nList verified artifacts, their locations, build IDs, Git commit SHAs and known limitations. Do not label work complete without verification evidence."
+    }
+  ],
+  "edges": [
+    {
+      "id": "objective-plan",
+      "fromNode": "objective",
+      "toNode": "plan",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "decompose"
+    },
+    {
+      "id": "plan-workflow",
+      "fromNode": "plan",
+      "toNode": "workflow",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "schedule"
+    },
+    {
+      "id": "workflow-evidence",
+      "fromNode": "workflow",
+      "toNode": "evidence",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "verify"
+    },
+    {
+      "id": "evidence-delivery",
+      "fromNode": "evidence",
+      "toNode": "delivery",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "publish verified work"
+    }
+  ],
+  "antigem": {
+    "schema_version": 1,
+    "purpose": "universal-creation-workspace",
+    "note": "Unknown top-level properties should be preserved by importers."
+  }
+}

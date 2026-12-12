@@ -1,0 +1,57 @@
+{
+  "id": "build-and-verify",
+  "name": "Build and verify",
+  "steps": [
+    {
+      "id": "independent-analysis",
+      "title": "Independent analysis",
+      "kind": "agent",
+      "depends_on": [],
+      "config": {
+        "phase": "independent_analysis",
+        "require_independent_submissions": true
+      }
+    },
+    {
+      "id": "peer-review",
+      "title": "Cross-review and resolve disagreements",
+      "kind": "agent",
+      "depends_on": ["independent-analysis"],
+      "config": {
+        "phase": "peer_review",
+        "require_review_of_each_participant": true,
+        "max_debate_rounds": 2
+      }
+    },
+    {
+      "id": "implementation",
+      "title": "Implement the selected approach",
+      "kind": "agent",
+      "depends_on": ["peer-review"],
+      "config": {
+        "phase": "execution",
+        "use_permission_broker": true,
+        "checkpoint_before_write": true
+      }
+    },
+    {
+      "id": "tests",
+      "title": "Run deterministic tests and collect evidence",
+      "kind": "tool",
+      "depends_on": ["implementation"],
+      "config": {
+        "phase": "verification",
+        "require_test_results": true
+      }
+    },
+    {
+      "id": "release-approval",
+      "title": "Approve release or external publishing",
+      "kind": "manual_approval",
+      "depends_on": ["tests"],
+      "config": {
+        "approval_required_for": ["merge", "release", "deploy", "external_publish"]
+      }
+    }
+  ]
+}
