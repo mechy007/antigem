@@ -1128,7 +1128,7 @@ mod tests {
             task_id: Some("task".into()),
         };
         controller.reserve("r1", scope, TokenEstimate { input_tokens: 300, output_tokens: 100 }, 1).unwrap();
-        assert_eq!(controller.remaining_tokens("agent-cap"), Some(200));
+        assert_eq!(controller.remaining_tokens("agent-cap"), Some(300));
         controller.cancel("r1").unwrap();
         assert_eq!(controller.remaining_tokens("agent-cap"), Some(700));
         assert!(controller.reservations().is_empty());
