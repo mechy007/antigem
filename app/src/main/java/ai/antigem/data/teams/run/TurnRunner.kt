@@ -116,8 +116,14 @@ object TurnRunner {
         val cacheCreation = sum { it.cacheCreationTokens }
         val reasoning = sum { it.reasoningTokens }
         val total = rows.sumOf { (usage, _) ->
-            if (usage.totalTokens > 0) usage.totalTokens.toLong()
-            else (usage.promptTokens.coerceAtLeast(0) + usage.cachedTokens.coerceAtLeast(0) + usage.outputTokens.coerceAtLeast(0)).toLong()
+            if (usage.totalTokens > 0) {
+                usage.totalTokens.toLong()
+            } else {
+                usage.promptTokens.coerceAtLeast(0).toLong() +
+                    usage.cachedTokens.coerceAtLeast(0).toLong() +
+                    usage.cacheCreationTokens.coerceAtLeast(0).toLong() +
+                    usage.outputTokens.coerceAtLeast(0).toLong()
+            }
         }
         val estimated = rows.any { (usage, _) -> usage.isEstimated }
         val reported = rows.any { (usage, _) -> !usage.isEstimated }
@@ -127,7 +133,9 @@ object TurnRunner {
             else -> "provider_reported"
         }
         val models = rows.mapNotNull { (_, model) -> model?.takeIf { it.isNotBlank() } }.distinct()
-        val costs = rows.mapNotNull { (usage, _) -> usage.costUsd }
+        val costs = rows.mapNotNull { (usage, _) ->
+            usage.costUsd?.takeIf { it.isFinite() && it >= 0.0 }
+        }
         val requests = rows.sumOf { (usage, _) -> usage.apiCalls.size.coerceAtLeast(1) }
 
         if (prompt == 0L && output == 0L && cached == 0L && cacheCreation == 0L && reasoning == 0L &&

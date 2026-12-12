@@ -86,6 +86,21 @@ class TurnRunnerUsageTest {
     }
 
     @Test
+    fun fallbackTotalIncludesCacheCreationWithoutIntOverflow() {
+        val message = assistant(
+            "cache-creation",
+            TokenUsage(
+                promptTokens = 2_000_000_000,
+                outputTokens = 10,
+                cachedTokens = 20,
+                cacheCreationTokens = 30
+            )
+        )
+        val result = TurnRunner.summarizeUsage(listOf(message))
+        assertEquals(2_000_000_060L, result?.totalTokens)
+    }
+
+    @Test
     fun returnsUnknownWhenThereIsNoUsageRatherThanInventingZeroAsAReportedMeasurement() {
         val message = ChatMessage(
             id = "reply",
