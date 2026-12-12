@@ -29,7 +29,7 @@ The recursive Git tree contains 1,714 entries: 1,401 tracked file blobs and two 
 - MainActivity retains multiple app screens while switching to preserve state. Lifecycle and memory behaviour must be regression-tested.
 - version.json controls the app and bridge version metadata; do not make casual version-file edits on a feature branch.
 - The existing release workflow is triggered from standalone and builds signed release variants. It is not a development-branch debug-build workflow.
-- The release signing configuration contains fixed password literals. See the security plan before modifying signing.
+- Release signing now reads the keystore path, store password, key alias and key password from environment variables. The release workflow requires the corresponding repository secrets; no signing passwords remain hardcoded in the Gradle file.
 - The main manifest declares cleartext traffic and a network security config; exact permitted hosts and call-site requirements remain to be audited.
 
 ## Implementation added on antigem-next
@@ -61,14 +61,15 @@ A Morphy-inspired sample workspace has been added under templates/morphy-style-w
 ### GitHub and Morphy work
 
 - The existing GitHub CLI login/repository/clone integration was inspected; a second authentication stack is not being created.
-- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs is under review in [PR #1](https://github.com/mechy007/antigem/pull/1). It is not yet part of antigem-next.
+- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs remains under review in [PR #1](https://github.com/mechy007/antigem/pull/1). It is not yet part of antigem-next.
+- Workspace path resolution helpers reject symlink escapes for existing reads and new-file destinations. The regression test now uses the workspace itself as the trust root; [PR #3](https://github.com/mechy007/antigem/pull/3) was merged after Rust CI passed.
 - The Morphy-style workspace template is plain JSON, Markdown and JSON Canvas. The Android app does not yet render or import this new canvas format.
 
 ## Validation status at this audit update
 
-- Rust CI run 48932267628 completed successfully: formatting, Clippy with warnings denied, and workspace unit tests.
-- Execution-policy PR #2 passed Rust run 48933037564 and was squash-merged into antigem-next. Post-merge Rust run 48933126052 is validating the integrated workspace.
-- Android unit-test and ARM64 debug-APK workflows are running for the main development changes and the GitHub activity pull request. No successful Android build artifact has been verified yet.
+- Rust CI run 48961854973 passed for workspace path safety, and post-merge Rust CI run 48961959037 passed after PR #3 was integrated.
+- Execution-policy PR #2 and workspace path-safety PR #3 are merged into antigem-next. PR #1 remains open.
+- Android validation previously exposed 11 failing tests: eight Codex transcript tests because recorded fixtures are absent, one OpenCode question-answer rendering expectation, and one test that incorrectly required a Bash-array script to parse as POSIX sh. The development branch now skips Codex replay tests when their recordings are absent, renders OpenCode answers as readable bullets, and validates the Termux API dispatcher with Bash. A fresh Android validation run is in progress; no successful APK artifact has yet been verified.
 - No release-signed APK, physical-device test, stable-branch merge or public release has been performed.
 
 ## Remaining audit scope
