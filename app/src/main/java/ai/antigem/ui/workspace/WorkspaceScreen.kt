@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Chat
@@ -67,7 +68,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.antigem.data.teams.ChatKind
 import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.teams.tasks.TaskEngine
 import ai.antigem.data.workspace.WorkspaceNote
 import ai.antigem.data.workspace.WorkspaceStore
 import ai.antigem.domain.model.Conversation
@@ -107,6 +110,12 @@ fun WorkspaceScreen(
     var editingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
     var noteTitle by rememberSaveable { mutableStateOf("") }
     var noteBody by rememberSaveable { mutableStateOf("") }
+    var taskDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var taskTarget by rememberSaveable { mutableStateOf("") }
+    var taskTitle by rememberSaveable { mutableStateOf("") }
+    var taskBrief by rememberSaveable { mutableStateOf("") }
+    var taskDoneWhen by rememberSaveable { mutableStateOf("") }
+    var taskError by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(context) { WorkspaceStore.initialize(context) }
 
@@ -264,6 +273,21 @@ fun WorkspaceScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("New note")
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    taskTarget = TeamCore.teams.value.firstOrNull()?.name
+                                        ?: TeamCore.members.value.firstOrNull()?.name.orEmpty()
+                                    taskTitle = ""
+                                    taskBrief = prompt
+                                    taskDoneWhen = ""
+                                    taskError = null
+                                    taskDialogOpen = true
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Delegate task")
+                            }
                         }
                     }
                 }
@@ -417,6 +441,98 @@ fun WorkspaceScreen(
                 )
             }
         }
+    }
+
+    if (taskDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { taskDialogOpen = false },
+            title = { Text("Delegate a task") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Assign a task to a team or member. The existing AntiGem Teams task engine handles dispatch, dependencies, reviews and failure states.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = taskTarget,
+                        onValueChange = { taskTarget = it },
+                        label = { Text("Team or member") },
+                        singleLine = true
+                    )
+                    Text(
+                        "Available teams: " + TeamCore.teams.value.joinToString { it.name }.ifBlank { "none configured" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = taskTitle,
+                        onValueChange = { taskTitle = it.take(60) },
+                        label = { Text("Task title") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = taskBrief,
+                        onValueChange = { taskBrief = it.take(8_000) },
+                        label = { Text("Task brief") },
+                        minLines = 3,
+                        maxLines = 6
+                    )
+                    OutlinedTextField(
+                        value = taskDoneWhen,
+                        onValueChange = { taskDoneWhen = it.take(1_000) },
+                        label = { Text("Completion conditions (optional)") },
+                        minLines = 1,
+                        maxLines = 3
+                    )
+                    taskError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = taskTarget.trim()
+                        val team = TeamCore.teams.value.firstOrNull {
+                            it.id == target || it.name.replace(" ", "").equals(target.removePrefix("@").replace(" ", ""), true)
+                        }
+                        val person = TeamCore.members.value.firstOrNull {
+                            it.id == target || it.name.equals(target.removePrefix("@"), true)
+                        }
+                        val ownerTeam = team?.id ?: person?.teams?.firstOrNull()
+                        val teamChat = ownerTeam?.let { id ->
+                            TeamCore.chats().firstOrNull { it.kind == ChatKind.TEAM && it.teamId == id }?.id
+                        }
+                        TaskEngine.create(
+                            TaskEngine.NewTask(
+                                requester = "user",
+                                requesterSession = null,
+                                to = target,
+                                title = taskTitle,
+                                brief = taskBrief,
+                                doneWhen = taskDoneWhen.takeIf { it.isNotBlank() },
+                                cardChat = teamChat,
+                                userWords = taskBrief
+                            )
+                        ).onSuccess { task ->
+                            taskDialogOpen = false
+                            ai.antigem.ui.components.AppToastHelper.showToast(
+                                "Task #${task.num} accepted by the Teams task engine.",
+                                ai.antigem.ui.components.ChatToastType.INFO
+                            )
+                            onOpenTeams()
+                        }.onFailure { error ->
+                            taskError = error.message ?: "The task could not be created."
+                        }
+                    },
+                    enabled = taskTarget.isNotBlank() && taskBrief.isNotBlank()
+                ) { Text("Assign task") }
+            },
+            dismissButton = {
+                TextButton(onClick = { taskDialogOpen = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (noteDialogOpen) {
