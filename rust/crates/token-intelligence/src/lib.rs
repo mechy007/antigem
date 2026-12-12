@@ -77,6 +77,43 @@ pub struct RequestEnvelope {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ContextWindowDecision {
+    Allow,
+    ReduceInput { max_input_tokens: u64 },
+    ReduceOutput { max_output_tokens: u64 },
+    AllowWithUnknownLimit,
+    PauseForUnknownLimit,
+}
+
+/// Evaluates model context-window constraints independently of account quotas and billing limits.
+pub fn evaluate_context_window(
+    context: &ModelContextWindow,
+    request: RequestEnvelope,
+    unknown_policy: UnknownLimitPolicy,
+) -> ContextWindowDecision {
+    let (Some(max_input), Some(max_output)) =
+        (context.max_input_tokens, context.max_output_tokens)
+    else {
+        return match unknown_policy {
+            UnknownLimitPolicy::Pause => ContextWindowDecision::PauseForUnknownLimit,
+            UnknownLimitPolicy::AllowWithWarning => ContextWindowDecision::AllowWithUnknownLimit,
+        };
+    };
+
+    if request.output_tokens > max_output {
+        return ContextWindowDecision::ReduceOutput {
+            max_output_tokens: max_output,
+        };
+    }
+    if request.input_tokens > max_input {
+        return ContextWindowDecision::ReduceInput {
+            max_input_tokens: max_input,
+        };
+    }
+    ContextWindowDecision::Allow
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProviderLimitDecision {
     Allow,
     AllowWithUnknownLimit,
@@ -151,12 +188,32 @@ pub fn evaluate_provider_limit(
     }
 
     match snapshot.metric {
-        ProviderLimitMetric::InputTokens | ProviderLimitMetric::TotalTokens => {
-            let max_input_tokens = remaining.saturating_sub(request.output_tokens);
-            if max_input_tokens < request.input_tokens {
-                ProviderLimitDecision::ReduceInput { max_input_tokens }
+        ProviderLimitMetric::InputTokens => {
+            if request.input_tokens > remaining {
+                ProviderLimitDecision::ReduceInput {
+                    max_input_tokens: remaining,
+                }
             } else {
                 ProviderLimitDecision::Allow
+            }
+        }
+        ProviderLimitMetric::TotalTokens => {
+            if request.output_tokens > remaining {
+                ProviderLimitDecision::Pause {
+                    metric: snapshot.metric.clone(),
+                    reason: if remaining == 0 {
+                        LimitPauseReason::LimitExhausted
+                    } else {
+                        LimitPauseReason::RequestExceedsRemaining
+                    },
+                }
+            } else {
+                let max_input_tokens = remaining - request.output_tokens;
+                if request.input_tokens > max_input_tokens {
+                    ProviderLimitDecision::ReduceInput { max_input_tokens }
+                } else {
+                    ProviderLimitDecision::Allow
+                }
             }
         }
         _ if remaining == 0 => ProviderLimitDecision::Pause {
@@ -650,6 +707,87 @@ mod tests {
         assert_eq!(
             evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::AllowWithWarning),
             ProviderLimitDecision::AllowWithUnknownLimit
+        );
+    }
+
+    #[test]
+    fn input_token_limit_does_not_subtract_output_tokens() {
+        let snapshot = ProviderLimitSnapshot {
+            provider_id: "provider-a".into(),
+            model_id: Some("model-x".into()),
+            metric: ProviderLimitMetric::InputTokens,
+            window: ProviderLimitWindow::Rolling {
+                window_millis: 60_000,
+            },
+            limit: Some(1_000),
+            remaining: Some(700),
+            resets_at_ms: None,
+            source: ObservationSource::ProviderReported,
+            observed_at_ms: 1,
+        };
+        let request = RequestEnvelope {
+            input_tokens: 900,
+            output_tokens: 100,
+            request_count: 1,
+            estimated_cost_micros_usd: None,
+        };
+        assert_eq!(
+            evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::Pause),
+            ProviderLimitDecision::ReduceInput {
+                max_input_tokens: 700
+            }
+        );
+    }
+
+    #[test]
+    fn total_token_quota_pauses_when_output_alone_exceeds_remaining_capacity() {
+        let snapshot = ProviderLimitSnapshot {
+            provider_id: "provider-a".into(),
+            model_id: None,
+            metric: ProviderLimitMetric::TotalTokens,
+            window: ProviderLimitWindow::DailyUtc,
+            limit: Some(1_000),
+            remaining: Some(50),
+            resets_at_ms: None,
+            source: ObservationSource::ProviderReported,
+            observed_at_ms: 1,
+        };
+        let request = RequestEnvelope {
+            input_tokens: 1,
+            output_tokens: 100,
+            request_count: 1,
+            estimated_cost_micros_usd: None,
+        };
+        assert_eq!(
+            evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::Pause),
+            ProviderLimitDecision::Pause {
+                metric: ProviderLimitMetric::TotalTokens,
+                reason: LimitPauseReason::RequestExceedsRemaining,
+            }
+        );
+    }
+
+    #[test]
+    fn context_window_is_checked_separately_from_provider_quota() {
+        let context = ModelContextWindow {
+            provider_id: "provider-a".into(),
+            model_id: "model-x".into(),
+            max_input_tokens: Some(32_000),
+            max_output_tokens: Some(4_000),
+            source: ObservationSource::ProviderReported,
+            observed_at_ms: 1,
+        };
+        let request = RequestEnvelope {
+            input_tokens: 33_000,
+            output_tokens: 2_000,
+            request_count: 1,
+            estimated_cost_micros_usd: None,
+        };
+        assert_eq!(
+            evaluate_context_window(&context, request, UnknownLimitPolicy::Pause),
+            ContextWindowDecision::ReduceInput {
+                max_input_tokens: 32_000
+            }
         );
     }
 
