@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/antigem-core",
+    "crates/agent-protocol",
+    "crates/token-intelligence",
+]
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.78"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+antigem-core = { path = "crates/antigem-core" }
