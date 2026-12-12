@@ -66,7 +66,10 @@ impl WorkspacePath {
         let canonical_root = root.canonicalize()?;
         let relative = Path::new(&self.0);
         let file_name = relative.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "workspace destination has no file name")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "workspace destination has no file name",
+            )
         })?;
         let parent = relative.parent().unwrap_or_else(|| Path::new(""));
         let canonical_parent = canonical_root.join(parent).canonicalize()?;
@@ -549,13 +552,19 @@ mod tests {
         symlink(&outside, workspace.join("escape")).unwrap();
         let read_escape = WorkspacePath::new("escape/secret.txt").unwrap();
         assert_eq!(
-            read_escape.resolve_existing_under(&workspace).unwrap_err().kind(),
+            read_escape
+                .resolve_existing_under(&workspace)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
 
         let write_escape = WorkspacePath::new("escape/new.txt").unwrap();
         assert_eq!(
-            write_escape.resolve_new_file_under(&workspace).unwrap_err().kind(),
+            write_escape
+                .resolve_new_file_under(&workspace)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
 
