@@ -38,7 +38,7 @@ The following additions are committed on the development branch. They are an add
 
 ### Portable Rust workspace
 
-The Rust workspace now contains seven crates:
+The Rust workspace now contains eight crates:
 
 - antigem-core: bounded stable identifiers and shared primitives.
 - agent-protocol: provider-neutral agent, task, collaboration message, evidence and decision types.
@@ -47,6 +47,7 @@ The Rust workspace now contains seven crates:
 - token-intelligence: source-aware usage ledger, model context-window checks, separately modelled provider quotas/rate limits/billing limits, budget decisions and required-context-preserving selection.
 - workspace-schema: project manifests, JSON Canvas parsing/validation with unknown-field preservation, safe workspace paths, card permissions and flow DAG validation.
 - github-integration: typed GitHub operations and least-privilege, operation-bound approval policy.
+- execution-policy: shared exact-scope capability grants and request-bound approval checks for agents, plugins, cards, workflows and remote workers; merged from PR #2 after Rust CI passed.
 
 A Morphy-inspired sample workspace has been added under templates/morphy-style-workspace. Rust tests deserialize and validate the sample project, canvas and workflow formats.
 
@@ -66,6 +67,7 @@ A Morphy-inspired sample workspace has been added under templates/morphy-style-w
 ## Validation status at this audit update
 
 - Rust CI run 48932267628 completed successfully: formatting, Clippy with warnings denied, and workspace unit tests.
+- Execution-policy PR #2 passed Rust run 48933037564 and was squash-merged into antigem-next. Post-merge Rust run 48933126052 is validating the integrated workspace.
 - Android unit-test and ARM64 debug-APK workflows are running for the main development changes and the GitHub activity pull request. No successful Android build artifact has been verified yet.
 - No release-signed APK, physical-device test, stable-branch merge or public release has been performed.
 
