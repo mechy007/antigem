@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -451,7 +452,7 @@ private fun RepositoryActivityDialog(
                         Text("Repository activity", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text(repo.fullName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = onRefresh) {
+                    IconButton(onClick = onRefresh, enabled = activity?.loading != true) {
                         Icon(Icons.Outlined.Refresh, "Refresh repository activity")
                     }
                     IconButton(onClick = onDismiss) {
@@ -477,11 +478,12 @@ private fun RepositoryActivityDialog(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
                     )
                 }
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ActivitySection(
+                if (activity != null && !activity.loading) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ActivitySection(
                         title = "Open pull requests",
                         emptyText = "No open pull requests.",
                         count = activity?.pullRequests?.size ?: 0
@@ -511,8 +513,8 @@ private fun RepositoryActivityDialog(
                             )
                         }
                     }
-                    ActivitySection(
-                        title = "Recent Actions runs",
+                        ActivitySection(
+                            title = "Recent Actions runs",
                         emptyText = "No recent workflow runs.",
                         count = activity?.workflowRuns?.size ?: 0
                     ) {
@@ -527,6 +529,7 @@ private fun RepositoryActivityDialog(
                                 ).joinToString(" · "),
                                 onClick = { openUrl(context, item.url) }
                             )
+                        }
                         }
                     }
                 }
@@ -600,7 +603,7 @@ private fun RepoRow(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(L.settings.gitHub.cloneAndOpen) }, leadingIcon = { Icon(Icons.Outlined.CloudDownload, null) },
                 onClick = { menu = false; onClone() })
-            DropdownMenuItem(text = { Text("Repository activity") }, leadingIcon = { Icon(Icons.Outlined.ListAlt, null) },
+            DropdownMenuItem(text = { Text("Repository activity") }, leadingIcon = { Icon(Icons.Outlined.List, null) },
                 onClick = { menu = false; onActivity() })
             DropdownMenuItem(text = { Text(L.settings.gitHub.openOnGithub) }, leadingIcon = { Icon(Icons.Outlined.OpenInBrowser, null) },
                 onClick = { menu = false; openUrl(context, repo.htmlUrl) })
