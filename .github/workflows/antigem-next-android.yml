@@ -1,0 +1,99 @@
+name: AntiGem Next - Android Validation
+
+on:
+  push:
+    branches:
+      - antigem-next
+    paths:
+      - "app/**"
+      - "agy_ide_bridge/**"
+      - "netcap/**"
+      - "termux-am-build/**"
+      - "termux-terminal-emulator-build/**"
+      - "termux-am"
+      - "termux-terminal-emulator"
+      - "gradle/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "version.json"
+      - ".github/workflows/antigem-next-android.yml"
+  pull_request:
+    branches:
+      - antigem-next
+    paths:
+      - "app/**"
+      - "agy_ide_bridge/**"
+      - "netcap/**"
+      - "termux-am-build/**"
+      - "termux-terminal-emulator-build/**"
+      - "termux-am"
+      - "termux-terminal-emulator"
+      - "gradle/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+      - "version.json"
+      - ".github/workflows/antigem-next-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: antigem-next-android-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-debug:
+    name: Run Android unit tests and build an unsigned debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch pinned Termux build submodules
+        run: git submodule update --init --depth 1 termux-am termux-terminal-emulator
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Go from the bridge module
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agy_ide_bridge/go.mod
+          cache-dependency-path: |
+            agy_ide_bridge/go.sum
+            netcap/go.sum
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK packages
+        run: |
+          sdkmanager --install "platforms;android-37" "ndk;27.1.12297006"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.1.12297006" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests and assemble debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon \
+            :app:testDebugUnitTest \
+            :app:assembleDebug \
+            -Pabi=arm64 \
+            -Pchroot=false \
+            -Pnetcap=bundle
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigem-next-debug-arm64-\${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
