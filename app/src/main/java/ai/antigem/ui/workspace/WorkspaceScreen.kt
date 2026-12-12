@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clip
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -16,6 +18,7 @@ import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -710,10 +713,9 @@ private fun CanvasCard(
     subtitle: String,
     position: WorkspaceCanvasPosition,
     onMove: (WorkspaceCanvasPosition) -> Unit,
-    content: @Composable Column.() -> Unit
+    content: @Composable ColumnScope.() -> Unit
 ) {
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
     var x by remember(id) { mutableFloatStateOf(position.x.toFloat()) }
     var y by remember(id) { mutableFloatStateOf(position.y.toFloat()) }
     var dragging by remember(id) { mutableStateOf(false) }
@@ -748,7 +750,7 @@ private fun CanvasCard(
                                     x = x.roundToInt().coerceIn(0, 370),
                                     y = y.roundToInt().coerceIn(0, 300)
                                 )
-                                scope.launch { onMove(saved) }
+                                onMove(saved)
                             },
                             onDragCancel = { dragging = false }
                         ) { change, dragAmount ->
