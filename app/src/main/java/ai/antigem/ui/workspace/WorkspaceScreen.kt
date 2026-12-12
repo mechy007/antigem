@@ -5,6 +5,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.consume
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +80,7 @@ import ai.antigem.data.teams.ChatKind
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.tasks.TaskEngine
 import ai.antigem.data.workspace.WorkspaceNote
+import ai.antigem.data.workspace.WorkspaceCanvasPosition
 import ai.antigem.data.workspace.WorkspaceStore
 import ai.antigem.domain.model.Conversation
 import ai.antigem.ui.chat.ChatViewModel
@@ -98,6 +107,7 @@ fun WorkspaceScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val notes by WorkspaceStore.notes.collectAsState()
+    val canvasPositions by WorkspaceStore.canvasPositions.collectAsState()
     val members by TeamCore.members.collectAsState()
     val teams by TeamCore.teams.collectAsState()
     val teamVersion by TeamCore.version.collectAsState()
@@ -287,6 +297,108 @@ fun WorkspaceScreen(
                                 Icon(Icons.Outlined.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Delegate task")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Project canvas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        Text("Drag card headers · swipe sideways", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(680.dp)
+                                .height(500.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        ) {
+                            CanvasCard(
+                                id = "chat",
+                                title = "Chat workspace",
+                                subtitle = "Current provider session",
+                                position = canvasPositions["chat"] ?: WorkspaceCanvasPosition("chat", 16, 16),
+                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                            ) {
+                                Text(
+                                    "Continue a conversation or give the active agent a multimodal task.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = onOpenChat) { Text("Open chat") }
+                            }
+                            CanvasCard(
+                                id = "team",
+                                title = "AI team",
+                                subtitle = "${members.size} members · ${teams.size} teams",
+                                position = canvasPositions["team"] ?: WorkspaceCanvasPosition("team", 350, 16),
+                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                            ) {
+                                Text(
+                                    "${members.count { TeamCore.isWorking(it.id) }} working · ${members.count { !TeamCore.isWorking(it.id) && !it.paused }} available",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                members.take(2).forEach { member ->
+                                    Text(
+                                        "${member.name} · ${TeamCore.stateLine(member.id)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(onClick = onOpenTeams) { Text("Open Teams") }
+                            }
+                            CanvasCard(
+                                id = "recent",
+                                title = "Recent chats",
+                                subtitle = "Pick up where you left off",
+                                position = canvasPositions["recent"] ?: WorkspaceCanvasPosition("recent", 16, 250),
+                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                            ) {
+                                if (recentConversations.isEmpty()) {
+                                    Text("No conversations yet.", style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    recentConversations.take(2).forEach { conversation ->
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.selectConversation(conversation.id, conversation.agent)
+                                                onOpenChat()
+                                            }
+                                        ) {
+                                            Text(
+                                                conversation.title.ifBlank { conversation.agent.name },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            CanvasCard(
+                                id = "notes",
+                                title = "Project notes",
+                                subtitle = "${notes.size} saved notes",
+                                position = canvasPositions["notes"] ?: WorkspaceCanvasPosition("notes", 350, 250),
+                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                            ) {
+                                val latest = notes.firstOrNull()
+                                Text(
+                                    latest?.title ?: "Keep decisions and useful context here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                TextButton(onClick = { editNote(latest) }) { Text(if (latest == null) "Create note" else "Edit latest") }
                             }
                         }
                     }
@@ -591,6 +703,74 @@ fun WorkspaceScreen(
 }
 
 @Composable
+@Composable
+private fun CanvasCard(
+    id: String,
+    title: String,
+    subtitle: String,
+    position: WorkspaceCanvasPosition,
+    onMove: (WorkspaceCanvasPosition) -> Unit,
+    content: @Composable Column.() -> Unit
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var x by remember(id) { mutableFloatStateOf(position.x.toFloat()) }
+    var y by remember(id) { mutableFloatStateOf(position.y.toFloat()) }
+    var dragging by remember(id) { mutableStateOf(false) }
+
+    LaunchedEffect(position.x, position.y) {
+        if (!dragging) {
+            x = position.x.toFloat()
+            y = position.y.toFloat()
+        }
+    }
+
+    ElevatedCard(
+        modifier = Modifier
+            .offset(x = x.dp, y = y.dp)
+            .width(310.dp),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(id) {
+                        detectDragGestures(
+                            onDragStart = { dragging = true },
+                            onDragEnd = {
+                                dragging = false
+                                val saved = WorkspaceCanvasPosition(
+                                    id = id,
+                                    x = x.roundToInt().coerceIn(0, 370),
+                                    y = y.roundToInt().coerceIn(0, 300)
+                                )
+                                scope.launch { onMove(saved) }
+                            },
+                            onDragCancel = { dragging = false }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            x = (x + dragAmount.x / density.density).coerceIn(0f, 370f)
+                            y = (y + dragAmount.y / density.density).coerceIn(0f, 300f)
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("⠿", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("Drag", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            content()
+        }
+    }
+}
+
 private fun WorkspaceAction(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
