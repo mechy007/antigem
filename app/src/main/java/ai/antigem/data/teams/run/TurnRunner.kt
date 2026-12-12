@@ -1,6 +1,9 @@
 package ai.antigem.data.teams.run
 
 import ai.antigem.data.teams.engine.EngineSession
+import ai.antigem.domain.model.ChatMessage
+import ai.antigem.domain.model.MessageRole
+import ai.antigem.domain.model.TokenUsage
 import kotlinx.coroutines.delay
 
 /**
@@ -9,6 +12,22 @@ import kotlinx.coroutines.delay
  */
 object TurnRunner {
 
+    data class UsageSummary(
+        val inputTokens: Long,
+        val outputTokens: Long,
+        val cachedTokens: Long,
+        val cacheCreationTokens: Long,
+        val reasoningTokens: Long,
+        val totalTokens: Long,
+        val costUsd: Double?,
+        /** provider_reported | estimated | mixed */
+        val source: String,
+        /** Null when the turn used more than one model or the provider did not identify its model. */
+        val modelId: String?,
+        /** API requests reported by transcript adapters; a lower bound when call details are unavailable. */
+        val requestCount: Int
+    )
+
     data class Outcome(
         /** done | failed | timeout | stopped */
         val status: String,
@@ -16,7 +35,9 @@ object TurnRunner {
         val error: String?,
         val needsApproval: Boolean,
         val startedAt: Long,
-        val endedAt: Long
+        val endedAt: Long,
+        /** Null means the provider did not supply usage for this turn. */
+        val usage: UsageSummary? = null
     )
 
     data class Timing(
@@ -60,7 +81,7 @@ object TurnRunner {
                 if (snap.needsApproval) progressAt = now
                 if (now - progressAt > timing.noProgressMs || now - startedAt > timing.maxMs) {
                     runCatching { s.stop() }
-                    return finish(s, before, "timeout", startedAt, needsApproval, "No progress for ${(now - progressAt) / 60_000} min")
+                    return finish(s, before, "timeout", startedAt, needsApproval, "No progress for \${(now - progressAt) / 60_000} min")
                 }
                 continue
             }
@@ -75,11 +96,78 @@ object TurnRunner {
         }
     }
 
-    private suspend fun finish(s: EngineSession, before: Int, status: String, startedAt: Long, needsApproval: Boolean, error: String?): Outcome {
+    /**
+     * Aggregates only assistant replies created after [fromIndex]. Historical messages must never be charged again
+     * every time a Teams session continues.
+     */
+    internal fun summarizeUsage(messages: List<ChatMessage>, fromIndex: Int = 0): UsageSummary? {
+        val replies = messages.drop(fromIndex.coerceAtLeast(0)).filter { it.role == MessageRole.ASSISTANT }
+        val rows = replies.mapNotNull { message ->
+            message.tokenUsage?.let { usage -> usage to (usage.model ?: message.modelId) }
+        }
+        if (rows.isEmpty()) return null
+
+        fun sum(field: (TokenUsage) -> Int): Long =
+            rows.sumOf { (usage, _) -> field(usage).coerceAtLeast(0).toLong() }
+
+        val prompt = sum { it.promptTokens }
+        val output = sum { it.outputTokens }
+        val cached = sum { it.cachedTokens }
+        val cacheCreation = sum { it.cacheCreationTokens }
+        val reasoning = sum { it.reasoningTokens }
+        val total = rows.sumOf { (usage, _) ->
+            if (usage.totalTokens > 0) usage.totalTokens.toLong()
+            else (usage.promptTokens.coerceAtLeast(0) + usage.cachedTokens.coerceAtLeast(0) + usage.outputTokens.coerceAtLeast(0)).toLong()
+        }
+        val estimated = rows.any { (usage, _) -> usage.isEstimated }
+        val reported = rows.any { (usage, _) -> !usage.isEstimated }
+        val source = when {
+            estimated && reported -> "mixed"
+            estimated -> "estimated"
+            else -> "provider_reported"
+        }
+        val models = rows.mapNotNull { (_, model) -> model?.takeIf { it.isNotBlank() } }.distinct()
+        val costs = rows.mapNotNull { (usage, _) -> usage.costUsd }
+        val requests = rows.sumOf { (usage, _) -> usage.apiCalls.size.coerceAtLeast(1) }
+
+        if (prompt == 0L && output == 0L && cached == 0L && cacheCreation == 0L && reasoning == 0L &&
+            total == 0L && costs.isEmpty()
+        ) return null
+
+        return UsageSummary(
+            inputTokens = prompt,
+            outputTokens = output,
+            cachedTokens = cached,
+            cacheCreationTokens = cacheCreation,
+            reasoningTokens = reasoning,
+            totalTokens = total,
+            costUsd = costs.takeIf { it.isNotEmpty() }?.sum(),
+            source = source,
+            modelId = models.singleOrNull(),
+            requestCount = requests
+        )
+    }
+
+    private suspend fun finish(
+        s: EngineSession,
+        before: Int,
+        status: String,
+        startedAt: Long,
+        needsApproval: Boolean,
+        error: String?
+    ): Outcome {
         val msgs = runCatching { s.messages() }.getOrDefault(emptyList())
         val ft = FinalText.of(msgs, before)
         val err = error ?: ft.error
         val st = if (status == "done" && err != null && ft.text.isBlank()) "failed" else status
-        return Outcome(st, ft.text, err, needsApproval, startedAt, System.currentTimeMillis())
+        return Outcome(
+            status = st,
+            text = ft.text,
+            error = err,
+            needsApproval = needsApproval,
+            startedAt = startedAt,
+            endedAt = System.currentTimeMillis(),
+            usage = summarizeUsage(msgs, before)
+        )
     }
 }

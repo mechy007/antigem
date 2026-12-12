@@ -106,7 +106,12 @@ object TeamTurns {
         }
         val msgs = runCatching { session.messages() }.getOrDefault(emptyList())
         c.afterTurn(m.id, out.status == "done" && out.text.isNotBlank(), out.error)
-        c.countTurn(m.id, userWork = extraNotes == null)
+        c.countTurn(
+            m.id,
+            userWork = extraNotes == null,
+            usage = out.usage,
+            providerId = m.agentKind.name
+        )
         afterTurn(m, row, setup, if (extraNotes != null) "(a colleague's answer came back: ${extraNotes.take(100)})" else text,
             out.status, out.text, out.error, out.endedAt, msgs)
         TurnReply(out.status, out.text, out.error, sessionId, session.nativeId, out.endedAt - out.startedAt)

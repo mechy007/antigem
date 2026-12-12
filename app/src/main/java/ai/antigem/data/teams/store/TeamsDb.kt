@@ -56,6 +56,18 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             db.execSQL("ALTER TABLE routines ADD COLUMN title TEXT")
             db.execSQL("ALTER TABLE routines ADD COLUMN createdAt INTEGER NOT NULL DEFAULT 0")
         }
+        // v7: provider/model/source and richer token details; prior rows stay valid as unknown usage.
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE usage ADD COLUMN providerId TEXT")
+            db.execSQL("ALTER TABLE usage ADD COLUMN modelId TEXT")
+            db.execSQL("ALTER TABLE usage ADD COLUMN usageSource TEXT NOT NULL DEFAULT 'unknown'")
+            db.execSQL("ALTER TABLE usage ADD COLUMN tokensCacheCreation INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage ADD COLUMN tokensReasoning INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage ADD COLUMN tokensTotal INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE usage ADD COLUMN apiCalls INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX usage_at ON usage(at)")
+            db.execSQL("CREATE INDEX usage_provider_model ON usage(providerId, modelId, at)")
+        }
     }
 
     // ------------------------------------------------------------------ sessions
@@ -346,10 +358,28 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         })
     }
 
-    fun addUsage(turnId: String, memberId: String, place: String, tokensIn: Long, tokensOut: Long, tokensCached: Long, cost: Double?) {
+    fun addUsage(
+        turnId: String,
+        memberId: String,
+        place: String,
+        tokensIn: Long,
+        tokensOut: Long,
+        tokensCached: Long,
+        cost: Double?,
+        providerId: String? = null,
+        modelId: String? = null,
+        usageSource: String = "unknown",
+        tokensCacheCreation: Long = 0,
+        tokensReasoning: Long = 0,
+        tokensTotal: Long = 0,
+        apiCalls: Int = 0
+    ) {
         writableDatabase.insert("usage", null, ContentValues().apply {
             put("turnId", turnId); put("memberId", memberId); put("place", place); put("tokensIn", tokensIn)
-            put("tokensOut", tokensOut); put("tokensCached", tokensCached); cost?.let { put("cost", it) }; put("at", System.currentTimeMillis())
+            put("tokensOut", tokensOut); put("tokensCached", tokensCached); cost?.let { put("cost", it) }
+            put("providerId", providerId); put("modelId", modelId); put("usageSource", usageSource)
+            put("tokensCacheCreation", tokensCacheCreation); put("tokensReasoning", tokensReasoning)
+            put("tokensTotal", tokensTotal); put("apiCalls", apiCalls); put("at", System.currentTimeMillis())
         })
     }
 
@@ -455,7 +485,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     private fun Cursor.long(col: String): Long = getLong(getColumnIndexOrThrow(col))
 
     companion object {
-        const val VERSION = 6
+        const val VERSION = 7
 
         val SCHEMA_V1 = listOf(
             """CREATE TABLE chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, memberIds TEXT NOT NULL, hostId TEXT,

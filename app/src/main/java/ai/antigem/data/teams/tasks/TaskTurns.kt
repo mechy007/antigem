@@ -101,7 +101,12 @@ object TaskTurns {
         }
         val msgs = runCatching { session.messages() }.getOrDefault(emptyList())
         c.afterTurn(m.id, out.status == "done" && out.text.isNotBlank(), out.error)
-        c.countTurn(m.id, userWork = c.db.task(t.rootId)?.requester == "user")
+        c.countTurn(
+            m.id,
+            userWork = c.db.task(t.rootId)?.requester == "user",
+            usage = out.usage,
+            providerId = m.agentKind.name
+        )
         val evidence = evidenceOf(msgs)
         c.db.putSession(row.copy(setupHash = c.setupFor(m, row.id, TeamTurns.healthy(m), work = true).key, lastTurnAt = out.endedAt,
             lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
@@ -162,6 +167,12 @@ object TaskTurns {
             c.setWorking(m.id, null)
         }
         c.db.putSession(row.copy(setupHash = c.setupFor(m, row.id, TeamTurns.healthy(m)).key, lastTurnAt = out.endedAt, lastLifeSeq = c.db.lastLifeSeq(m.id)))
+        c.countTurn(
+            m.id,
+            userWork = c.db.task(t.rootId)?.requester == "user",
+            usage = out.usage,
+            providerId = m.agentKind.name
+        )
         val verdict = out.text.removePrefix("[${m.name}]").trim()
         c.db.addLife(m.id, "review of #${t.num}", "you answered: \"${verdict.take(200)}\"", sessionId = row.id)
         if (out.status == "done" && verdict.isNotBlank()) TaskEngine.reviewVerdict(c.db.task(t.id) ?: return, m.id, verdict)

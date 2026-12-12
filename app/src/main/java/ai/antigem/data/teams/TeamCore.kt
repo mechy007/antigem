@@ -9,6 +9,7 @@ import ai.antigem.data.teams.engine.EngineRunner
 import ai.antigem.data.teams.engine.EngineSession
 import ai.antigem.data.teams.health.MemberHealth
 import ai.antigem.data.teams.run.Persona
+import ai.antigem.data.teams.run.TurnRunner
 import ai.antigem.data.teams.store.TeamFiles
 import ai.antigem.data.teams.chats.ChatRouter as ChatRouterOrder
 import ai.antigem.data.teams.store.TeamsDb
@@ -185,8 +186,28 @@ object TeamCore {
 
     /** After every member turn: a failure the agent's own state can't see (no credits, signed out, model gone) blocks it a while. */
     /** Counts one member turn for the daily budget: [userWork] = the user directly asked for it (DMs, rounds, user tasks). */
-    fun countTurn(memberId: String, userWork: Boolean) {
-        db.addUsage(UUID.randomUUID().toString(), memberId, if (userWork) "user" else "free", 0, 0, 0, null)
+    fun countTurn(
+        memberId: String,
+        userWork: Boolean,
+        usage: TurnRunner.UsageSummary? = null,
+        providerId: String? = null
+    ) {
+        db.addUsage(
+            turnId = UUID.randomUUID().toString(),
+            memberId = memberId,
+            place = if (userWork) "user" else "free",
+            tokensIn = usage?.inputTokens ?: 0,
+            tokensOut = usage?.outputTokens ?: 0,
+            tokensCached = usage?.cachedTokens ?: 0,
+            cost = usage?.costUsd,
+            providerId = providerId,
+            modelId = usage?.modelId,
+            usageSource = usage?.source ?: "unknown",
+            tokensCacheCreation = usage?.cacheCreationTokens ?: 0,
+            tokensReasoning = usage?.reasoningTokens ?: 0,
+            tokensTotal = usage?.totalTokens ?: 0,
+            apiCalls = usage?.requestCount ?: 0
+        )
     }
 
     /** Teams ⋮ → Pause all / Resume all: running turns stop and go back to the mailbox; DMs the user writes still answer. */
