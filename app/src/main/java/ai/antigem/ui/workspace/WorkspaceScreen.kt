@@ -83,6 +83,8 @@ import ai.antigem.data.workspace.WorkspaceCanvasPosition
 import ai.antigem.data.workspace.WorkspaceStore
 import ai.antigem.domain.model.Conversation
 import ai.antigem.ui.chat.ChatViewModel
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -114,7 +116,8 @@ fun WorkspaceScreen(
     val currentConversation by viewModel.currentConversation.collectAsState()
     val isUploading by viewModel.isUploadingAttachment.collectAsState()
     var prompt by rememberSaveable { mutableStateOf("") }
-    var attachmentCount by rememberSaveable { mutableIntStateOf(0) }
+    val attachments by viewModel.attachments.collectAsState()
+    val attachmentProgress by viewModel.attachmentProgress.collectAsState()
     var noteDialogOpen by rememberSaveable { mutableStateOf(false) }
     var editingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
     var noteTitle by rememberSaveable { mutableStateOf("") }
@@ -131,10 +134,7 @@ fun WorkspaceScreen(
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
-            attachmentCount += uris.size
-            viewModel.addAttachmentsFromUris(uris, context)
-        }
+        if (uris.isNotEmpty()) viewModel.addAttachmentsFromUris(uris, context)
     }
 
     fun editNote(note: WorkspaceNote?) {
@@ -189,13 +189,70 @@ fun WorkspaceScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    if (attachmentCount > 0 || isUploading) {
+                    if (attachments.isNotEmpty() || isUploading) {
                         Text(
-                            text = if (isUploading) "Preparing attachments…" else "$attachmentCount attachment(s) added",
+                            text = if (isUploading) "Preparing attachments…" else "${attachments.size} attachment(s) ready",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            attachments.forEach { attachment ->
+                                ElevatedCard(shape = RoundedCornerShape(14.dp)) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (attachment.isImage && !attachment.localUri.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = Uri.parse(attachment.localUri),
+                                                contentDescription = "Preview of ${attachment.name}",
+                                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.size(44.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Outlined.AttachFile, contentDescription = null)
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(Modifier.widthIn(max = 150.dp)) {
+                                            Text(
+                                                attachment.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val progress = attachmentProgress[attachment.id]
+                                            Text(
+                                                when {
+                                                    progress != null -> "Uploading ${(progress * 100).toInt()}%"
+                                                    attachment.isImage -> "Image · ${attachment.mimeType ?: "image"}"
+                                                    attachment.isAudio -> "Audio · ${attachment.mimeType ?: "audio"}"
+                                                    else -> attachment.mimeType ?: "File"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = { viewModel.removeAttachment(attachment.id) }) {
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Remove ${attachment.name}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }) {
@@ -211,7 +268,7 @@ fun WorkspaceScreen(
                             shape = RoundedCornerShape(22.dp)
                         )
                         IconButton(
-                            enabled = prompt.isNotBlank() || attachmentCount > 0,
+                            enabled = prompt.isNotBlank() || attachments.isNotEmpty(),
                             onClick = {
                                 val message = prompt.trim().ifBlank { "Please review the attached files." }
                                 scope.launch {
@@ -224,7 +281,6 @@ fun WorkspaceScreen(
                                     if (viewModel.currentConversation.value != null) {
                                         viewModel.sendMessage(message)
                                         prompt = ""
-                                        attachmentCount = 0
                                         onOpenChat()
                                     } else {
                                         ai.antigem.ui.components.AppToastHelper.showToast(
