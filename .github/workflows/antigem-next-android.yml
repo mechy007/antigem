@@ -61,6 +61,14 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Set up Rust for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
       - name: Set up Go from the bridge module
         uses: actions/setup-go@v5
         with:
