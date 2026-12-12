@@ -91,8 +91,7 @@ pub fn evaluate_context_window(
     request: RequestEnvelope,
     unknown_policy: UnknownLimitPolicy,
 ) -> ContextWindowDecision {
-    let (Some(max_input), Some(max_output)) =
-        (context.max_input_tokens, context.max_output_tokens)
+    let (Some(max_input), Some(max_output)) = (context.max_input_tokens, context.max_output_tokens)
     else {
         return match unknown_policy {
             UnknownLimitPolicy::Pause => ContextWindowDecision::PauseForUnknownLimit,
