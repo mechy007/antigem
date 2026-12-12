@@ -484,7 +484,9 @@ mod tests {
             "../../../../templates/morphy-style-workspace/canvases/main.canvas"
         ))
         .expect("sample canvas must deserialize");
-        canvas.validate().expect("sample canvas references and geometry must be valid");
+        canvas
+            .validate()
+            .expect("sample canvas references and geometry must be valid");
         assert_eq!(canvas.nodes.len(), 5);
         assert_eq!(canvas.edges.len(), 4);
         assert!(canvas.extra.contains_key("antigem"));
@@ -496,9 +498,13 @@ mod tests {
             "../../../../templates/morphy-style-workspace/flows/build-and-verify.flow.json"
         ))
         .expect("sample flow must deserialize");
-        flow.validate().expect("sample flow must have a valid dependency graph");
+        flow.validate()
+            .expect("sample flow must have a valid dependency graph");
         assert_eq!(flow.steps.len(), 5);
-        assert_eq!(flow.steps.last().unwrap().kind, FlowStepKind::ManualApproval);
+        assert_eq!(
+            flow.steps.last().unwrap().kind,
+            FlowStepKind::ManualApproval
+        );
     }
 
     #[test]
