@@ -604,7 +604,12 @@ mod tests {
         session.finish_debate().unwrap();
         assert_eq!(session.active_debate_topic(), None);
         assert_eq!(*session.phase(), CollaborationPhase::PeerReview);
-        assert_eq!(session.begin_debate("resolve remaining concern".into()).unwrap(), 2);
+        assert_eq!(
+            session
+                .begin_debate("resolve remaining concern".into())
+                .unwrap(),
+            2
+        );
         session.finish_debate().unwrap();
         assert_eq!(*session.phase(), CollaborationPhase::Decision);
         assert!(matches!(
