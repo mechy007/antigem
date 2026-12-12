@@ -758,7 +758,6 @@ fun WorkspaceScreen(
 }
 
 @Composable
-@Composable
 private fun CanvasCard(
     id: String,
     title: String,
@@ -825,6 +824,7 @@ private fun CanvasCard(
     }
 }
 
+@Composable
 private fun WorkspaceAction(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
