@@ -61,14 +61,14 @@ A Morphy-inspired sample workspace has been added under templates/morphy-style-w
 ### GitHub and Morphy work
 
 - The existing GitHub CLI login/repository/clone integration was inspected; a second authentication stack is not being created.
-- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs remains under review in [PR #1](https://github.com/mechy007/antigem/pull/1). It is not yet part of antigem-next.
-- Workspace path resolution helpers reject symlink escapes for existing reads and new-file destinations. The regression test now uses the workspace itself as the trust root; [PR #3](https://github.com/mechy007/antigem/pull/3) was merged after Rust CI passed.
+- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs is under review in refreshed [PR #5](https://github.com/mechy007/antigem/pull/5). The earlier PR #1 was closed without merging because it was based on an older development snapshot.
+- Workspace path resolution helpers reject symlink escapes for existing reads and new-file destinations. PR #3 was merged after Rust CI passed. A follow-up final-component symlink guard rejects dangling symlink destinations too; [PR #4](https://github.com/mechy007/antigem/pull/4) was also merged after Rust CI passed. The path helpers are not yet wired into every app file I/O call site, and callers still need no-follow open semantics to close race windows.
 - The Morphy-style workspace template is plain JSON, Markdown and JSON Canvas. The Android app does not yet render or import this new canvas format.
 
 ## Validation status at this audit update
 
 - Rust CI run 48961854973 passed for workspace path safety, and post-merge Rust CI run 48961959037 passed after PR #3 was integrated.
-- Execution-policy PR #2 and workspace path-safety PR #3 are merged into antigem-next. PR #1 remains open.
+- Execution-policy PR #2, workspace path-safety PR #3 and final-component symlink guard PR #4 are merged into antigem-next. Refreshed GitHub activity PR #5 is open and validating against the latest development base.
 - Android validation previously exposed 11 failing tests: eight Codex transcript tests because recorded fixtures are absent, one OpenCode question-answer rendering expectation, and one test that incorrectly required a Bash-array script to parse as POSIX sh. The development branch now skips Codex replay tests when their recordings are absent, renders OpenCode answers as readable bullets, and validates the Termux API dispatcher with Bash. A fresh Android validation run is in progress; no successful APK artifact has yet been verified.
 - No release-signed APK, physical-device test, stable-branch merge or public release has been performed.
 
