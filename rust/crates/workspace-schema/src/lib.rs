@@ -472,6 +472,36 @@ mod tests {
     }
 
     #[test]
+    fn morphy_style_workspace_project_and_canvas_template_validate() {
+        let project: ProjectManifest = serde_json::from_str(include_str!(
+            "../../../../templates/morphy-style-workspace/project.json"
+        ))
+        .expect("sample project manifest must match the workspace schema");
+        assert_eq!(project.name, "Universal creation project");
+        assert_eq!(project.kind, ProjectKind::General);
+
+        let canvas: CanvasDocument = serde_json::from_str(include_str!(
+            "../../../../templates/morphy-style-workspace/canvases/main.canvas"
+        ))
+        .expect("sample canvas must deserialize");
+        canvas.validate().expect("sample canvas references and geometry must be valid");
+        assert_eq!(canvas.nodes.len(), 5);
+        assert_eq!(canvas.edges.len(), 4);
+        assert!(canvas.extra.contains_key("antigem"));
+    }
+
+    #[test]
+    fn morphy_style_workspace_flow_template_is_a_valid_dependency_graph() {
+        let flow: FlowDefinition = serde_json::from_str(include_str!(
+            "../../../../templates/morphy-style-workspace/flows/build-and-verify.flow.json"
+        ))
+        .expect("sample flow must deserialize");
+        flow.validate().expect("sample flow must have a valid dependency graph");
+        assert_eq!(flow.steps.len(), 5);
+        assert_eq!(flow.steps.last().unwrap().kind, FlowStepKind::ManualApproval);
+    }
+
+    #[test]
     fn cards_need_explicit_network_capability_for_allowed_hosts() {
         let card = CardManifest {
             id: StableId::new("dashboard").unwrap(),
