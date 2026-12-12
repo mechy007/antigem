@@ -32,6 +32,43 @@ The recursive Git tree contains 1,714 entries: 1,401 tracked file blobs and two 
 - The release signing configuration contains fixed password literals. See the security plan before modifying signing.
 - The main manifest declares cleartext traffic and a network security config; exact permitted hosts and call-site requirements remain to be audited.
 
+## Implementation added on antigem-next
+
+The following additions are committed on the development branch. They are an additive foundation, not a completed replacement of the existing app.
+
+### Portable Rust workspace
+
+The Rust workspace now contains seven crates:
+
+- antigem-core: bounded stable identifiers and shared primitives.
+- agent-protocol: provider-neutral agent, task, collaboration message, evidence and decision types.
+- agent-registry: capability, availability, quality and resource-aware routing.
+- collaboration-runtime: independent-analysis barrier, cross-review, bounded debate rounds, help requests, evidence-backed decisions and verification gating.
+- token-intelligence: source-aware usage ledger, model context-window checks, separately modelled provider quotas/rate limits/billing limits, budget decisions and required-context-preserving selection.
+- workspace-schema: project manifests, JSON Canvas parsing/validation with unknown-field preservation, safe workspace paths, card permissions and flow DAG validation.
+- github-integration: typed GitHub operations and least-privilege, operation-bound approval policy.
+
+A Morphy-inspired sample workspace has been added under templates/morphy-style-workspace. Rust tests deserialize and validate the sample project, canvas and workflow formats.
+
+### Existing Android Teams integration
+
+- Teams member and task turns now aggregate only newly generated assistant-message usage; historical messages are not recounted.
+- The Teams usage database was upgraded from version 6 to 7. Provider/model identity, usage provenance, cache creation, reasoning, total tokens and API-call counts are persisted; prior rows remain labelled unknown.
+- The Activity screen has a 30-day usage overview that distinguishes provider-reported, estimated, mixed and unknown turns.
+- Reviewer failures and empty reviewer outputs no longer become synthetic PASS results. After maximum rework, unresolved findings are escalated for a human decision rather than silently marked done.
+
+### GitHub and Morphy work
+
+- The existing GitHub CLI login/repository/clone integration was inspected; a second authentication stack is not being created.
+- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs is under review in PR # [see the branch/PR for current state]. It is not yet part of antigem-next.
+- The Morphy-style workspace template is plain JSON, Markdown and JSON Canvas. The Android app does not yet render or import this new canvas format.
+
+## Validation status at this audit update
+
+- Rust CI run 48932267628 completed successfully: formatting, Clippy with warnings denied, and workspace unit tests.
+- Android unit-test and ARM64 debug-APK workflows are running for the main development changes and the GitHub activity pull request. No successful Android build artifact has been verified yet.
+- No release-signed APK, physical-device test, stable-branch merge or public release has been performed.
+
 ## Remaining audit scope
 
 The repository-wide audit is not complete. Every file still needs an inventory entry and source files need function/class and caller/callee analysis. At minimum, the remaining detailed audit includes:
