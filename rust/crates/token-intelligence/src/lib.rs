@@ -1135,6 +1135,38 @@ mod tests {
     }
 
     #[test]
+    fn budget_controller_snapshot_preserves_active_reservations_across_restart() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "project".into(),
+            scope: BudgetScope { project_id: Some("p".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 100,
+            used_tokens: 50,
+            reserved_tokens: 0,
+        }).unwrap();
+        controller.reserve(
+            "pending-task",
+            UsageScope {
+                provider_id: "provider".into(),
+                model_id: "model".into(),
+                project_id: Some("p".into()),
+                agent_id: Some("agent".into()),
+                task_id: Some("task".into()),
+            },
+            TokenEstimate { input_tokens: 300, output_tokens: 100 },
+            42,
+        ).unwrap();
+
+        let serialized = serde_json::to_string(&controller).unwrap();
+        let mut restored: BudgetController = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.remaining_tokens("project"), Some(450));
+        restored.settle("pending-task", 350).unwrap();
+        assert_eq!(restored.accounts()["project"].used_tokens, 400);
+        assert_eq!(restored.remaining_tokens("project"), Some(500));
+    }
+
+    #[test]
     fn settlement_uses_the_accounts_captured_when_reserving() {
         let mut controller = BudgetController::default();
         controller.add_account(BudgetAccount {
