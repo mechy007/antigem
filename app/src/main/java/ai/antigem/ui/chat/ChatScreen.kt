@@ -378,6 +378,8 @@ fun ChatScreen(
     // null where that screen doesn't exist (the floating chat window): its header icon is then hidden
     onNavigateToNotes: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null,
+    /** Return to AntiGem's primary project workspace from the chat surface. */
+    onNavigateToWorkspace: () -> Unit = {},
     // Y (root px) where the bottom input area starts, including the jump-to-top/bottom button that floats just above
     // it; the floating app switcher keeps above it while the keyboard is open. null while the text box is expanded over
     // the screen: the switcher then stays where the user put it, like on screens without an input box
@@ -2525,6 +2527,16 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        // The chat is a workspace surface; return to the canvas without closing the conversation.
+                        if (!isInFloatingWindow) {
+                            IconButton(onClick = onNavigateToWorkspace) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Home,
+                                    contentDescription = "Workspace",
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
                         // Browser, Terminal and the IDE are in the floating switcher (always on)
                         if (isInFloatingWindow) {
                             IconButton(onClick = onMinimizeWindow) {
