@@ -304,6 +304,7 @@ object GitHubManager {
         val mode = remote
         if (stateRemote != null && stateRemote != mode) {
             // another machine: drop what was known about the old one
+            repoActivityJob?.cancel()
             _state.update { State(login = it.login) }
         }
         stateRemote = mode
@@ -322,7 +323,16 @@ object GitHubManager {
             ?.removePrefix("@@$tag")?.trim()
         if (out.lineSequence().none { it.startsWith("@@GIT") }) {
             // the shell itself didn't run (no SSH, no terminal environment…)
-            _state.update { it.copy(ghInstalled = false, ghVersion = null, signedIn = false, account = null) }
+            repoActivityJob?.cancel()
+            _state.update {
+                it.copy(
+                    ghInstalled = false,
+                    ghVersion = null,
+                    signedIn = false,
+                    account = null,
+                    repositoryActivity = null
+                )
+            }
             report(out.ifBlank { L.github.manager.couldntRunCommands }.take(400), true)
             return emptyList()
         }
@@ -345,6 +355,7 @@ object GitHubManager {
                 if (st.isNotBlank() && st != "success") authProblem = entry.optString("error").ifBlank { "The saved GitHub login no longer works ($st)." }
             }
         }
+        if (!signedIn) repoActivityJob?.cancel()
         _state.update {
             it.copy(
                 gitInstalled = value("GIT") == "1",
@@ -359,6 +370,7 @@ object GitHubManager {
                 gitProtocol = gitProtocol,
                 authProblem = authProblem,
                 account = if (signedIn) it.account else null,
+                repositoryActivity = if (signedIn) it.repositoryActivity else null,
                 repos = if (signedIn) it.repos else emptyList(),
                 reposLoaded = signedIn && it.reposLoaded
             )
@@ -528,7 +540,16 @@ object GitHubManager {
         scope.launch {
             _state.update { it.copy(busy = L.github.manager.signingOut) }
             val r = shell("gh auth logout -h $HOST" + (login?.let { " -u ${q(it)}" } ?: ""), 30)
-            _state.update { it.copy(busy = null, account = null, repos = emptyList(), reposLoaded = false) }
+            repoActivityJob?.cancel()
+            _state.update {
+                it.copy(
+                    busy = null,
+                    account = null,
+                    repos = emptyList(),
+                    reposLoaded = false,
+                    repositoryActivity = null
+                )
+            }
             refreshNow()
             if (_state.value.signedIn) report(r.output.take(300).ifBlank { L.github.manager.signOutFailed }, true)
             else report(L.github.manager.signedOutOfGithub)
