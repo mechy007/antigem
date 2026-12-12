@@ -529,37 +529,37 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        let temp = std::env::temp_dir().join(format!(
             "antigem-workspace-path-{}-{unique}",
             std::process::id()
         ));
-        let workspace = root.join("workspace");
-        let outside = root.join("outside");
+        let workspace = temp.join("workspace");
+        let outside = temp.join("outside");
         fs::create_dir_all(&workspace).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(workspace.join("inside.txt"), "inside").unwrap();
         fs::write(outside.join("secret.txt"), "secret").unwrap();
 
-        let valid = WorkspacePath::new("workspace/inside.txt").unwrap();
+        let valid = WorkspacePath::new("inside.txt").unwrap();
         assert_eq!(
-            valid.resolve_existing_under(&root).unwrap(),
+            valid.resolve_existing_under(&workspace).unwrap(),
             workspace.join("inside.txt").canonicalize().unwrap()
         );
 
         symlink(&outside, workspace.join("escape")).unwrap();
-        let read_escape = WorkspacePath::new("workspace/escape/secret.txt").unwrap();
+        let read_escape = WorkspacePath::new("escape/secret.txt").unwrap();
         assert_eq!(
-            read_escape.resolve_existing_under(&root).unwrap_err().kind(),
+            read_escape.resolve_existing_under(&workspace).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
 
-        let write_escape = WorkspacePath::new("workspace/escape/new.txt").unwrap();
+        let write_escape = WorkspacePath::new("escape/new.txt").unwrap();
         assert_eq!(
-            write_escape.resolve_new_file_under(&root).unwrap_err().kind(),
+            write_escape.resolve_new_file_under(&workspace).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
 
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
