@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: antigem-next-android-\${{ github.ref }}
+  group: antigem-next-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -93,7 +93,7 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: antigem-next-debug-arm64-\${{ github.sha }}
+          name: antigem-next-debug-arm64-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
