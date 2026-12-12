@@ -164,8 +164,10 @@ val skipRustAndroidBridge = providers.gradleProperty("skipRustAndroidBridge")
     .orElse(false)
 val buildRustAndroidBridge = tasks.register<Exec>("buildRustAndroidBridge") {
     group = "build"
-    // cargo-ndk probes workspace metadata before forwarding Cargo arguments; run from the repository root.
-    workingDir(rootProject.projectDir)
+    // cargo-ndk probes workspace metadata before forwarding Cargo arguments; the Cargo workspace lives in rust/.
+    workingDir(rootProject.file("rust"))
+    // Gradle cannot persist this Exec task's project-derived environment in the configuration cache.
+    notCompatibleWithConfigurationCache("cargo-ndk resolves its workspace from the Rust subdirectory")
     description = "Builds AntiGem's Rust core for the selected Android ABI and packages its JNI library."
     onlyIf { !skipRustAndroidBridge.get() }
     val args = mutableListOf("cargo", "ndk")
