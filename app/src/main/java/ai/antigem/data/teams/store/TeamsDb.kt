@@ -16,6 +16,20 @@ import java.io.File
  */
 class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.absolutePath, null, VERSION) {
 
+    data class UsageOverview(
+        val turns: Long = 0,
+        val providerReportedTurns: Long = 0,
+        val estimatedTurns: Long = 0,
+        val mixedTurns: Long = 0,
+        val unknownTurns: Long = 0,
+        val inputTokens: Long = 0,
+        val outputTokens: Long = 0,
+        val cachedTokens: Long = 0,
+        val totalTokens: Long = 0,
+        val costUsd: Double? = null,
+        val apiCalls: Long = 0
+    )
+
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
     }
@@ -381,6 +395,45 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             put("tokensCacheCreation", tokensCacheCreation); put("tokensReasoning", tokensReasoning)
             put("tokensTotal", tokensTotal); put("apiCalls", apiCalls); put("at", System.currentTimeMillis())
         })
+    }
+
+    /** A source-aware usage rollup. Legacy rows stay in unknownTurns and are excluded from token totals. */
+    fun usageOverview(since: Long = 0, memberId: String? = null): UsageOverview {
+        val memberFilter = if (memberId == null) "" else " AND memberId = ?"
+        val args = if (memberId == null) arrayOf(since.toString()) else arrayOf(since.toString(), memberId)
+        val sql = """
+            SELECT
+                COUNT(*),
+                SUM(CASE WHEN usageSource = 'provider_reported' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN usageSource = 'estimated' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN usageSource = 'mixed' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN usageSource IS NULL OR usageSource NOT IN ('provider_reported', 'estimated', 'mixed') THEN 1 ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(tokensIn, 0) ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(tokensOut, 0) ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(tokensCached, 0) ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(tokensTotal, 0) ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') AND cost IS NOT NULL THEN 1 ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(cost, 0) ELSE 0 END),
+                SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(apiCalls, 0) ELSE 0 END)
+            FROM usage
+            WHERE at >= ?$memberFilter
+        """.trimIndent()
+        return readableDatabase.rawQuery(sql, args).use { c ->
+            if (!c.moveToFirst()) return@use UsageOverview()
+            UsageOverview(
+                turns = c.getLong(0),
+                providerReportedTurns = c.getLong(1),
+                estimatedTurns = c.getLong(2),
+                mixedTurns = c.getLong(3),
+                unknownTurns = c.getLong(4),
+                inputTokens = c.getLong(5),
+                outputTokens = c.getLong(6),
+                cachedTokens = c.getLong(7),
+                totalTokens = c.getLong(8),
+                costUsd = if (c.getLong(9) > 0) c.getDouble(10).takeIf { it.isFinite() } else null,
+                apiCalls = c.getLong(11)
+            )
+        }
     }
 
     // ------------------------------------------------------------------ routines (docs/teams/04-tasks.md § Recurring)

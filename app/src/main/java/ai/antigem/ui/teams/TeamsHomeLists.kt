@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -162,11 +163,62 @@ private fun ChatRow(ch: TeamChat, version: Long, muted: Boolean, onClick: () -> 
 }
 
 
+@Composable
+private fun TeamsUsageOverview(usage: ai.antigem.data.teams.store.TeamsDb.UsageOverview) {
+    val number = remember {
+        java.text.NumberFormat.getIntegerInstance(java.util.Locale.getDefault())
+    }
+    val cost = usage.costUsd?.let { "USD " + String.format(java.util.Locale.US, "%.4f", it) } ?: "—"
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 14.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+            .padding(14.dp)
+    ) {
+        Text(
+            "Token usage · last 30 days",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            "Provider-reported ${number.format(usage.providerReportedTurns)} · estimated ${number.format(usage.estimatedTurns)} · mixed ${number.format(usage.mixedTurns)} · unknown ${number.format(usage.unknownTurns)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 3.dp, bottom = 10.dp)
+        )
+        Row(Modifier.fillMaxWidth()) {
+            UsageMetric(L.components.tokenUsageDetails.inputTokens, number.format(usage.inputTokens), Modifier.weight(1f))
+            UsageMetric(L.components.tokenUsageDetails.outputTokens, number.format(usage.outputTokens), Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            UsageMetric(L.components.tokenUsageDetails.cacheRead, number.format(usage.cachedTokens), Modifier.weight(1f))
+            UsageMetric(L.components.tokenUsageDetails.total, number.format(usage.totalTokens), Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            UsageMetric(L.components.tokenUsageDetails.apiRequests, number.format(usage.apiCalls), Modifier.weight(1f))
+            UsageMetric(L.components.tokenUsageDetails.cost, cost, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun UsageMetric(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.padding(end = 8.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 /** Activity: everything members did, side chats included (level 0: nothing here ever notifies). */
 @Composable
 fun ActivityFeed(version: Long) {
     val rows = remember(version) { TeamCore.activity(200) }
-    if (rows.isEmpty()) {
+    val usage = remember(version) {
+        TeamCore.usageOverview(System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000)
+    }
+    if (rows.isEmpty() && usage.turns == 0L) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(L.teams.homeLists.nothingYetWhatMembersDoShows, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -174,6 +226,9 @@ fun ActivityFeed(version: Long) {
     }
     val fmt = remember { java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.getDefault()) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp)) {
+        item(key = "teams-token-usage") {
+            TeamsUsageOverview(usage)
+        }
         items(rows.size) { i ->
             val (at, text) = rows[i]
             Column(Modifier.padding(vertical = 5.dp)) {

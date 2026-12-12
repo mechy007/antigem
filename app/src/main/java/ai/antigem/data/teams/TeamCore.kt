@@ -208,7 +208,12 @@ object TeamCore {
             tokensTotal = usage?.totalTokens ?: 0,
             apiCalls = usage?.requestCount ?: 0
         )
+        bump()
     }
+
+    /** Team usage overview for the selected time window; unavailable before Teams storage is attached. */
+    fun usageOverview(since: Long = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000): TeamsDb.UsageOverview =
+        if (attached) db.usageOverview(since) else TeamsDb.UsageOverview()
 
     /** Teams ⋮ → Pause all / Resume all: running turns stop and go back to the mailbox; DMs the user writes still answer. */
     fun setPausedAll(paused: Boolean) {
