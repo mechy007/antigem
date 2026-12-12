@@ -10,7 +10,7 @@ It is intentionally separate from the existing Gradle and Go workspaces. The cur
 - agent-protocol: provider-neutral agent descriptors, collaboration messages, task lifecycle and dependency graph validation.
 - agent-registry: capability-driven routing, availability and transparent resource-aware team selection.
 - collaboration-runtime: independent-analysis barrier, peer review, bounded debate, evidence-linked decisions, help requests and verified completion.
-- token-intelligence: auditable usage records, budget decisions and deterministic relevance-aware context selection.
+- token-intelligence: provider/model/project/agent/task usage records with provenance, context-window and provider-quota checks, deterministic context selection, and atomic hierarchical budget reservations with settlement/cancellation.
 - workspace-schema: portable project manifests, JSON Canvas interchange, card capability declarations and safe flow graphs.
 - github-integration: typed repository operations, least-privilege scopes and exact-operation approval checks.
 - execution-policy: one exact-scope capability and user-approval policy for agents, plugins, cards, workflows and remote workers.
