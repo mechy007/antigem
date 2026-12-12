@@ -95,7 +95,10 @@ mod tests {
     #[test]
     fn rejects_empty_and_unsafe_identifiers() {
         assert_eq!(StableId::new("  "), Err(IdError::Empty));
-        assert_eq!(StableId::new(" leading"), Err(IdError::SurroundingWhitespace));
+        assert_eq!(
+            StableId::new(" leading"),
+            Err(IdError::SurroundingWhitespace)
+        );
         assert_eq!(StableId::new("line\nbreak"), Err(IdError::ControlCharacter));
         assert_eq!(StableId::new("x".repeat(129)), Err(IdError::TooLong));
     }

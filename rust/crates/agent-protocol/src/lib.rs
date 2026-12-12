@@ -5,7 +5,7 @@
 
 use antigem_core::{StableId, TimestampMillis};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -79,14 +79,21 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn transition(&mut self, next: TaskStatus, now_ms: TimestampMillis) -> Result<(), TransitionError> {
+    pub fn transition(
+        &mut self,
+        next: TaskStatus,
+        now_ms: TimestampMillis,
+    ) -> Result<(), TransitionError> {
         use TaskStatus::*;
 
         let allowed = matches!(
             (&self.status, &next),
             (Pending, Ready | Blocked | Cancelled)
                 | (Ready, Running | AwaitingApproval | Blocked | Cancelled)
-                | (Running, AwaitingApproval | Verifying | Blocked | Failed | Cancelled)
+                | (
+                    Running,
+                    AwaitingApproval | Verifying | Blocked | Failed | Cancelled
+                )
                 | (AwaitingApproval, Ready | Running | Blocked | Cancelled)
                 | (Verifying, Completed | Ready | Failed | Blocked | Cancelled)
                 | (Blocked, Ready | Cancelled)
@@ -114,7 +121,11 @@ pub struct TransitionError {
 
 impl fmt::Display for TransitionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid task transition: {:?} -> {:?}", self.from, self.to)
+        write!(
+            f,
+            "invalid task transition: {:?} -> {:?}",
+            self.from, self.to
+        )
     }
 }
 
@@ -123,11 +134,15 @@ impl std::error::Error for TransitionError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DependencyGraphError {
     DuplicateTaskId(String),
-    MissingDependency { task_id: String, dependency_id: String },
+    MissingDependency {
+        task_id: String,
+        dependency_id: String,
+    },
     CycleDetected(String),
 }
 
-/// Rejects missing references and cycles before a task graph is scheduled.
+/// Rejects duplicate IDs, missing references and cycles before a task graph is scheduled.
+/// Uses an iterative topological pass so large or hostile graphs cannot exhaust the call stack.
 pub fn validate_dependency_graph(tasks: &[Task]) -> Result<(), DependencyGraphError> {
     let mut graph: HashMap<String, Vec<String>> = HashMap::new();
 
@@ -138,7 +153,10 @@ pub fn validate_dependency_graph(tasks: &[Task]) -> Result<(), DependencyGraphEr
         }
         graph.insert(
             id,
-            task.dependencies.iter().map(|dependency| dependency.as_str().to_owned()).collect(),
+            task.dependencies
+                .iter()
+                .map(|dependency| dependency.as_str().to_owned())
+                .collect(),
         );
     }
 
@@ -153,36 +171,50 @@ pub fn validate_dependency_graph(tasks: &[Task]) -> Result<(), DependencyGraphEr
         }
     }
 
-    fn visit(
-        node: &str,
-        graph: &HashMap<String, Vec<String>>,
-        visiting: &mut HashSet<String>,
-        visited: &mut HashSet<String>,
-    ) -> bool {
-        if visited.contains(node) {
-            return false;
+    // A task's indegree is the number of tasks it depends on. Processing dependency-free
+    // tasks decrements the indegree of their dependents.
+    let mut remaining_dependencies: HashMap<String, usize> = HashMap::new();
+    let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+
+    for (task_id, dependencies) in &graph {
+        remaining_dependencies.insert(task_id.clone(), dependencies.len());
+        for dependency_id in dependencies {
+            dependents
+                .entry(dependency_id.clone())
+                .or_default()
+                .push(task_id.clone());
         }
-        if !visiting.insert(node.to_owned()) {
-            return true;
+    }
+
+    let mut ready = VecDeque::new();
+    for (task_id, count) in &remaining_dependencies {
+        if *count == 0 {
+            ready.push_back(task_id.clone());
         }
-        if let Some(dependencies) = graph.get(node) {
-            for dependency in dependencies {
-                if visit(dependency, graph, visiting, visited) {
-                    return true;
+    }
+
+    let mut processed = 0_usize;
+    while let Some(task_id) = ready.pop_front() {
+        processed += 1;
+        if let Some(children) = dependents.get(&task_id) {
+            for child_id in children {
+                let count = remaining_dependencies
+                    .get_mut(child_id)
+                    .expect("every dependent must have an indegree");
+                *count -= 1;
+                if *count == 0 {
+                    ready.push_back(child_id.clone());
                 }
             }
         }
-        visiting.remove(node);
-        visited.insert(node.to_owned());
-        false
     }
 
-    let mut visiting = HashSet::new();
-    let mut visited = HashSet::new();
-    for id in graph.keys() {
-        if visit(id, &graph, &mut visiting, &mut visited) {
-            return Err(DependencyGraphError::CycleDetected(id.clone()));
-        }
+    if processed != graph.len() {
+        let cycle_member = remaining_dependencies
+            .iter()
+            .find_map(|(task_id, count)| (*count > 0).then_some(task_id.clone()))
+            .unwrap_or_default();
+        return Err(DependencyGraphError::CycleDetected(cycle_member));
     }
 
     Ok(())

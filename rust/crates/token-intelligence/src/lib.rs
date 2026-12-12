@@ -7,7 +7,6 @@
 
 use antigem_core::TimestampMillis;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -60,14 +59,27 @@ impl UsageLedger {
         &self.records
     }
 
-    pub fn totals_for(&self, provider_id: &str, model_id: &str) -> Result<UsageTotals, CounterOverflow> {
+    pub fn totals_for(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<UsageTotals, CounterOverflow> {
         let mut totals = UsageTotals::default();
-        for record in self.records.iter().filter(|record| {
-            record.provider_id == provider_id && record.model_id == model_id
-        }) {
-            totals.input_tokens = totals.input_tokens.checked_add(record.input_tokens).ok_or(CounterOverflow)?;
-            totals.output_tokens = totals.output_tokens.checked_add(record.output_tokens).ok_or(CounterOverflow)?;
-            totals.cached_input_tokens = totals.cached_input_tokens
+        for record in self
+            .records
+            .iter()
+            .filter(|record| record.provider_id == provider_id && record.model_id == model_id)
+        {
+            totals.input_tokens = totals
+                .input_tokens
+                .checked_add(record.input_tokens)
+                .ok_or(CounterOverflow)?;
+            totals.output_tokens = totals
+                .output_tokens
+                .checked_add(record.output_tokens)
+                .ok_or(CounterOverflow)?;
+            totals.cached_input_tokens = totals
+                .cached_input_tokens
                 .checked_add(record.cached_input_tokens)
                 .ok_or(CounterOverflow)?;
             totals.records = totals.records.checked_add(1).ok_or(CounterOverflow)?;
@@ -135,27 +147,41 @@ pub fn evaluate_budget(
     estimate: TokenEstimate,
 ) -> BudgetDecision {
     let Some(projected_increment) = estimate.total() else {
-        return BudgetDecision::Stop { reason: BudgetStopReason::CounterOverflow };
+        return BudgetDecision::Stop {
+            reason: BudgetStopReason::CounterOverflow,
+        };
     };
 
     let Some(max_total) = budget.max_total_tokens else {
         return match used_tokens.checked_add(projected_increment) {
-            Some(projected_total) => BudgetDecision::Allow { projected_total, usable_limit: None },
-            None => BudgetDecision::Stop { reason: BudgetStopReason::CounterOverflow },
+            Some(projected_total) => BudgetDecision::Allow {
+                projected_total,
+                usable_limit: None,
+            },
+            None => BudgetDecision::Stop {
+                reason: BudgetStopReason::CounterOverflow,
+            },
         };
     };
 
     let usable_limit = max_total.saturating_sub(budget.reserve_tokens);
     let Some(projected_total) = used_tokens.checked_add(projected_increment) else {
-        return BudgetDecision::Stop { reason: BudgetStopReason::CounterOverflow };
+        return BudgetDecision::Stop {
+            reason: BudgetStopReason::CounterOverflow,
+        };
     };
 
     if projected_total <= usable_limit {
-        return BudgetDecision::Allow { projected_total, usable_limit: Some(usable_limit) };
+        return BudgetDecision::Allow {
+            projected_total,
+            usable_limit: Some(usable_limit),
+        };
     }
 
     let Some(output_only_total) = used_tokens.checked_add(estimate.output_tokens) else {
-        return BudgetDecision::Stop { reason: BudgetStopReason::CounterOverflow };
+        return BudgetDecision::Stop {
+            reason: BudgetStopReason::CounterOverflow,
+        };
     };
     if output_only_total > usable_limit {
         return BudgetDecision::Stop {
@@ -192,15 +218,24 @@ pub struct ContextSelection {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContextSelectionError {
-    RequiredContextExceedsBudget { required_tokens: u64, budget_tokens: u64 },
+    RequiredContextExceedsBudget {
+        required_tokens: u64,
+        budget_tokens: u64,
+    },
     CounterOverflow,
 }
 
 impl fmt::Display for ContextSelectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RequiredContextExceedsBudget { required_tokens, budget_tokens } => {
-                write!(f, "required context needs {required_tokens} tokens but the budget is {budget_tokens}")
+            Self::RequiredContextExceedsBudget {
+                required_tokens,
+                budget_tokens,
+            } => {
+                write!(
+                    f,
+                    "required context needs {required_tokens} tokens but the budget is {budget_tokens}"
+                )
             }
             Self::CounterOverflow => f.write_str("context token estimate overflow"),
         }
@@ -236,7 +271,9 @@ pub fn select_context(
         selected[index] = item.required;
     }
 
-    let mut optional: Vec<usize> = items.iter().enumerate()
+    let mut optional: Vec<usize> = items
+        .iter()
+        .enumerate()
         .filter_map(|(index, item)| (!item.required).then_some(index))
         .collect();
 
@@ -248,7 +285,9 @@ pub fn select_context(
         let a_cost = u128::from(a.estimated_tokens.max(1));
         let b_cost = u128::from(b.estimated_tokens.max(1));
         let density = (b_score * a_cost).cmp(&(a_score * b_cost));
-        density.then_with(|| b_score.cmp(&a_score)).then_with(|| left.cmp(right))
+        density
+            .then_with(|| b_score.cmp(&a_score))
+            .then_with(|| left.cmp(right))
     });
 
     for index in optional {
@@ -314,34 +353,67 @@ mod tests {
     #[test]
     fn budget_controller_protects_the_reserve_and_requests_context_reduction() {
         let decision = evaluate_budget(
-            TokenBudget { max_total_tokens: Some(1_000), reserve_tokens: 100 },
+            TokenBudget {
+                max_total_tokens: Some(1_000),
+                reserve_tokens: 100,
+            },
             700,
-            TokenEstimate { input_tokens: 250, output_tokens: 50 },
+            TokenEstimate {
+                input_tokens: 250,
+                output_tokens: 50,
+            },
         );
-        assert_eq!(decision, BudgetDecision::ReduceContext {
-            max_input_tokens: 150,
-            usable_limit: 900,
-        });
+        assert_eq!(
+            decision,
+            BudgetDecision::ReduceContext {
+                max_input_tokens: 150,
+                usable_limit: 900,
+            }
+        );
     }
 
     #[test]
     fn budget_controller_stops_when_output_alone_cannot_fit() {
         let decision = evaluate_budget(
-            TokenBudget { max_total_tokens: Some(500), reserve_tokens: 50 },
+            TokenBudget {
+                max_total_tokens: Some(500),
+                reserve_tokens: 50,
+            },
             420,
-            TokenEstimate { input_tokens: 20, output_tokens: 60 },
+            TokenEstimate {
+                input_tokens: 20,
+                output_tokens: 60,
+            },
         );
-        assert_eq!(decision, BudgetDecision::Stop {
-            reason: BudgetStopReason::OutputEstimateExceedsRemainingBudget,
-        });
+        assert_eq!(
+            decision,
+            BudgetDecision::Stop {
+                reason: BudgetStopReason::OutputEstimateExceedsRemainingBudget,
+            }
+        );
     }
 
     #[test]
     fn selector_never_discards_required_context() {
         let items = vec![
-            ContextItem { id: "optional-low".into(), estimated_tokens: 500, relevance_milli: 100, required: false },
-            ContextItem { id: "policy".into(), estimated_tokens: 100, relevance_milli: 1000, required: true },
-            ContextItem { id: "optional-high".into(), estimated_tokens: 200, relevance_milli: 900, required: false },
+            ContextItem {
+                id: "optional-low".into(),
+                estimated_tokens: 500,
+                relevance_milli: 100,
+                required: false,
+            },
+            ContextItem {
+                id: "policy".into(),
+                estimated_tokens: 100,
+                relevance_milli: 1000,
+                required: true,
+            },
+            ContextItem {
+                id: "optional-high".into(),
+                estimated_tokens: 200,
+                relevance_milli: 900,
+                required: false,
+            },
         ];
         let selected = select_context(&items, 350).unwrap();
         assert_eq!(selected.included_ids, vec!["policy", "optional-high"]);
@@ -352,8 +424,18 @@ mod tests {
     #[test]
     fn selector_reports_when_mandatory_context_does_not_fit() {
         let items = vec![
-            ContextItem { id: "instructions".into(), estimated_tokens: 100, relevance_milli: 1000, required: true },
-            ContextItem { id: "security".into(), estimated_tokens: 100, relevance_milli: 1000, required: true },
+            ContextItem {
+                id: "instructions".into(),
+                estimated_tokens: 100,
+                relevance_milli: 1000,
+                required: true,
+            },
+            ContextItem {
+                id: "security".into(),
+                estimated_tokens: 100,
+                relevance_milli: 1000,
+                required: true,
+            },
         ];
         assert_eq!(
             select_context(&items, 150),
