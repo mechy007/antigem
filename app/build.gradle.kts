@@ -164,6 +164,8 @@ val skipRustAndroidBridge = providers.gradleProperty("skipRustAndroidBridge")
     .orElse(false)
 val buildRustAndroidBridge = tasks.register<Exec>("buildRustAndroidBridge") {
     group = "build"
+    // cargo-ndk probes workspace metadata before forwarding Cargo arguments; run from the repository root.
+    workingDir(rootProject.projectDir)
     description = "Builds AntiGem's Rust core for the selected Android ABI and packages its JNI library."
     onlyIf { !skipRustAndroidBridge.get() }
     val args = mutableListOf("cargo", "ndk")
