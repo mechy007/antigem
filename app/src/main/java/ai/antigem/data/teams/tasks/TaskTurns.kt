@@ -165,6 +165,15 @@ object TaskTurns {
         c.setWorking(m.id, "reviewing #${t.num}")
         val out = try {
             TurnRunner.run(session, PromptExpansion.hidden(notes) + "Review task #${t.num}: ${t.title}")
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            TaskEngine.reviewUnavailable(
+                t,
+                m.id,
+                error.message ?: error::class.simpleName ?: "review execution failed"
+            )
+            return
         } finally {
             c.turnState[row.id] = System.currentTimeMillis()
             c.setWorking(m.id, null)
