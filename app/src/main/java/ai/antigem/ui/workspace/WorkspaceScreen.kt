@@ -418,7 +418,17 @@ fun WorkspaceScreen(
                                 IconButton(onClick = { editNote(note) }) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit note")
                                 }
-                                IconButton(onClick = { scope.launch { WorkspaceStore.deleteNote(note.id) } }) {
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        runCatching { WorkspaceStore.deleteNote(note.id) }
+                                            .onFailure { error ->
+                                                ai.antigem.ui.components.AppToastHelper.showToast(
+                                                    "Could not delete note: ${error.message ?: "storage error"}",
+                                                    ai.antigem.ui.components.ChatToastType.ERROR
+                                                )
+                                            }
+                                    }
+                                }) {
                                     Icon(Icons.Outlined.Delete, contentDescription = "Delete note")
                                 }
                             }
@@ -560,8 +570,14 @@ fun WorkspaceScreen(
                 TextButton(
                     onClick = {
                         scope.launch {
-                            WorkspaceStore.saveNote(editingNoteId, noteTitle, noteBody)
-                            noteDialogOpen = false
+                            runCatching { WorkspaceStore.saveNote(editingNoteId, noteTitle, noteBody) }
+                                .onSuccess { noteDialogOpen = false }
+                                .onFailure { error ->
+                                    ai.antigem.ui.components.AppToastHelper.showToast(
+                                        "Could not save note: ${error.message ?: "storage error"}",
+                                        ai.antigem.ui.components.ChatToastType.ERROR
+                                    )
+                                }
                         }
                     },
                     enabled = noteTitle.isNotBlank() || noteBody.isNotBlank()
