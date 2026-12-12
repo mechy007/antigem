@@ -240,6 +240,7 @@ pub struct UsageRecord {
     pub model_id: String,
     pub project_id: Option<String>,
     pub agent_id: Option<String>,
+    pub task_id: Option<String>,
     /// Cached input is included in input_tokens; it is a subset, not an extra amount.
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -260,6 +261,9 @@ pub struct UsageTotals {
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
     pub records: u64,
+    pub provider_reported_records: u64,
+    pub locally_estimated_records: u64,
+    pub unknown_records: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -281,25 +285,43 @@ impl UsageLedger {
         provider_id: &str,
         model_id: &str,
     ) -> Result<UsageTotals, CounterOverflow> {
+        self.totals_matching(|record| {
+            record.provider_id == provider_id && record.model_id == model_id
+        })
+    }
+
+    pub fn totals_for_project(&self, project_id: &str) -> Result<UsageTotals, CounterOverflow> {
+        self.totals_matching(|record| record.project_id.as_deref() == Some(project_id))
+    }
+
+    pub fn totals_for_agent(&self, agent_id: &str) -> Result<UsageTotals, CounterOverflow> {
+        self.totals_matching(|record| record.agent_id.as_deref() == Some(agent_id))
+    }
+
+    pub fn totals_for_task(&self, task_id: &str) -> Result<UsageTotals, CounterOverflow> {
+        self.totals_matching(|record| record.task_id.as_deref() == Some(task_id))
+    }
+
+    pub fn totals_all(&self) -> Result<UsageTotals, CounterOverflow> {
+        self.totals_matching(|_| true)
+    }
+
+    fn totals_matching(
+        &self,
+        mut matches: impl FnMut(&UsageRecord) -> bool,
+    ) -> Result<UsageTotals, CounterOverflow> {
         let mut totals = UsageTotals::default();
-        for record in self
-            .records
-            .iter()
-            .filter(|record| record.provider_id == provider_id && record.model_id == model_id)
-        {
-            totals.input_tokens = totals
-                .input_tokens
-                .checked_add(record.input_tokens)
-                .ok_or(CounterOverflow)?;
-            totals.output_tokens = totals
-                .output_tokens
-                .checked_add(record.output_tokens)
-                .ok_or(CounterOverflow)?;
-            totals.cached_input_tokens = totals
-                .cached_input_tokens
-                .checked_add(record.cached_input_tokens)
-                .ok_or(CounterOverflow)?;
+        for record in self.records.iter().filter(|record| matches(record)) {
+            totals.input_tokens = totals.input_tokens.checked_add(record.input_tokens).ok_or(CounterOverflow)?;
+            totals.output_tokens = totals.output_tokens.checked_add(record.output_tokens).ok_or(CounterOverflow)?;
+            totals.cached_input_tokens = totals.cached_input_tokens.checked_add(record.cached_input_tokens).ok_or(CounterOverflow)?;
             totals.records = totals.records.checked_add(1).ok_or(CounterOverflow)?;
+            let source_count = match record.source {
+                UsageSource::ProviderReported => &mut totals.provider_reported_records,
+                UsageSource::LocallyEstimated => &mut totals.locally_estimated_records,
+                UsageSource::Unknown => &mut totals.unknown_records,
+            };
+            *source_count = source_count.checked_add(1).ok_or(CounterOverflow)?;
         }
         Ok(totals)
     }
@@ -535,6 +557,246 @@ pub fn select_context(
     })
 }
 
+
+/// The concrete dimensions of one provider request. Budget scopes may constrain any subset
+/// of these fields (for example, a project-wide cap or a provider+model cap).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UsageScope {
+    pub provider_id: String,
+    pub model_id: String,
+    pub project_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BudgetScope {
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub project_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub task_id: Option<String>,
+}
+
+impl BudgetScope {
+    fn matches(&self, request: &UsageScope) -> bool {
+        self.provider_id.as_ref().map_or(true, |value| value == &request.provider_id)
+            && self.model_id.as_ref().map_or(true, |value| value == &request.model_id)
+            && self.project_id.as_ref().map_or(true, |value| request.project_id.as_ref() == Some(value))
+            && self.agent_id.as_ref().map_or(true, |value| request.agent_id.as_ref() == Some(value))
+            && self.task_id.as_ref().map_or(true, |value| request.task_id.as_ref() == Some(value))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BudgetAccount {
+    pub id: String,
+    pub scope: BudgetScope,
+    pub max_total_tokens: u64,
+    pub reserve_tokens: u64,
+    pub used_tokens: u64,
+    pub reserved_tokens: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BudgetReservation {
+    pub id: String,
+    pub scope: UsageScope,
+    pub reserved_tokens: u64,
+    /// Exact accounts charged when the reservation was created; later account changes cannot corrupt settlement.
+    pub account_ids: Vec<String>,
+    pub created_at_ms: TimestampMillis,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BudgetControllerError {
+    EmptyIdentifier,
+    DuplicateAccount(String),
+    DuplicateReservation(String),
+    UnknownReservation(String),
+    ReserveExceedsLimit(String),
+    InsufficientBudget { account_id: String, remaining_tokens: u64, requested_tokens: u64 },
+    CounterOverflow,
+    ReservationInvariant(String),
+}
+
+impl fmt::Display for BudgetControllerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for BudgetControllerError {}
+
+/// In-memory hierarchical reservation controller. Persist its serialized snapshot with the
+/// application's durable store; do not recreate it on each request or concurrent work can overbook.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BudgetController {
+    accounts: std::collections::BTreeMap<String, BudgetAccount>,
+    reservations: std::collections::BTreeMap<String, BudgetReservation>,
+}
+
+impl BudgetController {
+    pub fn add_account(&mut self, account: BudgetAccount) -> Result<(), BudgetControllerError> {
+        if account.id.trim().is_empty() {
+            return Err(BudgetControllerError::EmptyIdentifier);
+        }
+        if account.reserve_tokens > account.max_total_tokens {
+            return Err(BudgetControllerError::ReserveExceedsLimit(account.id));
+        }
+        if self.accounts.contains_key(&account.id) {
+            return Err(BudgetControllerError::DuplicateAccount(account.id));
+        }
+        self.accounts.insert(account.id.clone(), account);
+        Ok(())
+    }
+
+    /// Reserve estimated input+output capacity against every matching account atomically.
+    pub fn reserve(
+        &mut self,
+        id: impl Into<String>,
+        scope: UsageScope,
+        estimate: TokenEstimate,
+        now_ms: TimestampMillis,
+    ) -> Result<BudgetReservation, BudgetControllerError> {
+        let id = id.into();
+        if id.trim().is_empty() {
+            return Err(BudgetControllerError::EmptyIdentifier);
+        }
+        if self.reservations.contains_key(&id) {
+            return Err(BudgetControllerError::DuplicateReservation(id));
+        }
+        let requested_tokens = estimate.total().ok_or(BudgetControllerError::CounterOverflow)?;
+        let mut updates = Vec::new();
+        let mut account_ids = Vec::new();
+        for account in self.accounts.values() {
+            if !account.scope.matches(&scope) {
+                continue;
+            }
+            let usable = account.max_total_tokens.saturating_sub(account.reserve_tokens);
+            let committed_and_reserved = account.used_tokens
+                .checked_add(account.reserved_tokens)
+                .ok_or(BudgetControllerError::CounterOverflow)?;
+            let projected = committed_and_reserved
+                .checked_add(requested_tokens)
+                .ok_or(BudgetControllerError::CounterOverflow)?;
+            if projected > usable {
+                return Err(BudgetControllerError::InsufficientBudget {
+                    account_id: account.id.clone(),
+                    remaining_tokens: usable.saturating_sub(committed_and_reserved),
+                    requested_tokens,
+                });
+            }
+            updates.push((account.id.clone(), account.reserved_tokens.checked_add(requested_tokens)
+                .ok_or(BudgetControllerError::CounterOverflow)?));
+            account_ids.push(account.id.clone());
+        }
+        for (account_id, reserved_tokens) in updates {
+            if let Some(account) = self.accounts.get_mut(&account_id) {
+                account.reserved_tokens = reserved_tokens;
+            }
+        }
+        let reservation = BudgetReservation {
+            id: id.clone(),
+            scope,
+            reserved_tokens: requested_tokens,
+            account_ids,
+            created_at_ms: now_ms,
+        };
+        self.reservations.insert(id, reservation.clone());
+        Ok(reservation)
+    }
+
+    /// Settle a reservation using actual provider-reported usage. Actual usage is recorded even
+    /// when it exceeds the estimate; future reservations then see the exhausted account.
+    pub fn settle(
+        &mut self,
+        reservation_id: &str,
+        actual_tokens: u64,
+    ) -> Result<(), BudgetControllerError> {
+        let reservation = self.reservations.get(reservation_id)
+            .cloned()
+            .ok_or_else(|| BudgetControllerError::UnknownReservation(reservation_id.to_owned()))?;
+        let mut updates = Vec::new();
+        for account_id in &reservation.account_ids {
+            let account = self.accounts.get(account_id)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account_id.clone()))?;
+            let reserved = account.reserved_tokens.checked_sub(reservation.reserved_tokens)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account.id.clone()))?;
+            let used = account.used_tokens.checked_add(actual_tokens)
+                .ok_or(BudgetControllerError::CounterOverflow)?;
+            updates.push((account.id.clone(), reserved, used));
+        }
+        for (account_id, reserved, used) in updates {
+            if let Some(account) = self.accounts.get_mut(&account_id) {
+                account.reserved_tokens = reserved;
+                account.used_tokens = used;
+            }
+        }
+        self.reservations.remove(reservation_id);
+        Ok(())
+    }
+
+    pub fn cancel(&mut self, reservation_id: &str) -> Result<(), BudgetControllerError> {
+        let reservation = self.reservations.get(reservation_id)
+            .cloned()
+            .ok_or_else(|| BudgetControllerError::UnknownReservation(reservation_id.to_owned()))?;
+        let mut updates = Vec::new();
+        for account_id in &reservation.account_ids {
+            let account = self.accounts.get(account_id)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account_id.clone()))?;
+            let reserved = account.reserved_tokens.checked_sub(reservation.reserved_tokens)
+                .ok_or_else(|| BudgetControllerError::ReservationInvariant(account.id.clone()))?;
+            updates.push((account.id.clone(), reserved));
+        }
+        for (account_id, reserved) in updates {
+            if let Some(account) = self.accounts.get_mut(&account_id) {
+                account.reserved_tokens = reserved;
+            }
+        }
+        self.reservations.remove(reservation_id);
+        Ok(())
+    }
+
+    /// Record usage that did not originate from this controller's reservation (e.g. a resumed
+    /// provider session). All matching accounts are updated; overflow is rejected atomically.
+    pub fn record_usage(
+        &mut self,
+        scope: &UsageScope,
+        actual_tokens: u64,
+    ) -> Result<(), BudgetControllerError> {
+        let mut updates = Vec::new();
+        for account in self.accounts.values() {
+            if account.scope.matches(scope) {
+                updates.push((account.id.clone(), account.used_tokens.checked_add(actual_tokens)
+                    .ok_or(BudgetControllerError::CounterOverflow)?));
+            }
+        }
+        for (account_id, used) in updates {
+            if let Some(account) = self.accounts.get_mut(&account_id) {
+                account.used_tokens = used;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remaining_tokens(&self, account_id: &str) -> Option<u64> {
+        self.accounts.get(account_id).map(|account| {
+            account.max_total_tokens.saturating_sub(account.reserve_tokens)
+                .saturating_sub(account.used_tokens)
+                .saturating_sub(account.reserved_tokens)
+        })
+    }
+
+    pub fn reservations(&self) -> &std::collections::BTreeMap<String, BudgetReservation> {
+        &self.reservations
+    }
+
+    pub fn accounts(&self) -> &std::collections::BTreeMap<String, BudgetAccount> {
+        &self.accounts
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,6 +807,7 @@ mod tests {
             model_id: model.to_owned(),
             project_id: None,
             agent_id: None,
+            task_id: None,
             input_tokens: input,
             output_tokens: output,
             cached_input_tokens: cached,
@@ -788,6 +1051,142 @@ mod tests {
                 max_input_tokens: 32_000
             }
         );
+    }
+
+    #[test]
+    fn hierarchical_budgets_reserve_atomically_across_project_and_provider_caps() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "project-cap".into(),
+            scope: BudgetScope { project_id: Some("project-a".into()), ..BudgetScope::default() },
+            max_total_tokens: 500,
+            reserve_tokens: 100,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+        controller.add_account(BudgetAccount {
+            id: "provider-model-cap".into(),
+            scope: BudgetScope {
+                provider_id: Some("provider-a".into()),
+                model_id: Some("model-x".into()),
+                ..BudgetScope::default()
+            },
+            max_total_tokens: 350,
+            reserve_tokens: 0,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+
+        let scope = UsageScope {
+            provider_id: "provider-a".into(),
+            model_id: "model-x".into(),
+            project_id: Some("project-a".into()),
+            agent_id: Some("agent-1".into()),
+            task_id: Some("task-1".into()),
+        };
+        controller.reserve("reservation-1", scope.clone(), TokenEstimate {
+            input_tokens: 200,
+            output_tokens: 100,
+        }, 1).unwrap();
+        assert_eq!(controller.remaining_tokens("project-cap"), Some(100));
+        assert_eq!(controller.remaining_tokens("provider-model-cap"), Some(50));
+
+        assert_eq!(
+            controller.reserve("reservation-2", scope.clone(), TokenEstimate {
+                input_tokens: 40,
+                output_tokens: 20,
+            }, 2),
+            Err(BudgetControllerError::InsufficientBudget {
+                account_id: "provider-model-cap".into(),
+                remaining_tokens: 50,
+                requested_tokens: 60,
+            })
+        );
+        // Failed reservations do not partially reserve the broader project account.
+        assert_eq!(controller.remaining_tokens("project-cap"), Some(100));
+        controller.settle("reservation-1", 320).unwrap();
+        assert_eq!(controller.remaining_tokens("project-cap"), Some(80));
+        assert_eq!(controller.remaining_tokens("provider-model-cap"), Some(30));
+    }
+
+    #[test]
+    fn cancelling_a_reservation_releases_every_matching_account() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "agent-cap".into(),
+            scope: BudgetScope { agent_id: Some("agent-1".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 100,
+            used_tokens: 200,
+            reserved_tokens: 0,
+        }).unwrap();
+        let scope = UsageScope {
+            provider_id: "p".into(),
+            model_id: "m".into(),
+            project_id: Some("project".into()),
+            agent_id: Some("agent-1".into()),
+            task_id: Some("task".into()),
+        };
+        controller.reserve("r1", scope, TokenEstimate { input_tokens: 300, output_tokens: 100 }, 1).unwrap();
+        assert_eq!(controller.remaining_tokens("agent-cap"), Some(300));
+        controller.cancel("r1").unwrap();
+        assert_eq!(controller.remaining_tokens("agent-cap"), Some(700));
+        assert!(controller.reservations().is_empty());
+    }
+
+    #[test]
+    fn settlement_uses_the_accounts_captured_when_reserving() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "initial".into(),
+            scope: BudgetScope { project_id: Some("p".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 0,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+        let scope = UsageScope {
+            provider_id: "provider".into(),
+            model_id: "model".into(),
+            project_id: Some("p".into()),
+            agent_id: None,
+            task_id: None,
+        };
+        controller.reserve("r", scope, TokenEstimate { input_tokens: 100, output_tokens: 0 }, 1).unwrap();
+        controller.add_account(BudgetAccount {
+            id: "added-later".into(),
+            scope: BudgetScope { project_id: Some("p".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 0,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+        controller.settle("r", 90).unwrap();
+        assert_eq!(controller.accounts()["initial"].used_tokens, 90);
+        assert_eq!(controller.accounts()["added-later"].used_tokens, 0);
+    }
+
+    #[test]
+    fn usage_ledger_can_report_project_agent_task_and_provenance_totals() {
+        let mut ledger = UsageLedger::default();
+        let mut provider = record("p", "m", 100, 20, 10);
+        provider.project_id = Some("project".into());
+        provider.agent_id = Some("agent".into());
+        provider.task_id = Some("task".into());
+        ledger.record(provider);
+        let mut estimate = record("p", "m", 40, 10, 0);
+        estimate.project_id = Some("project".into());
+        estimate.agent_id = Some("agent".into());
+        estimate.task_id = Some("other-task".into());
+        estimate.source = UsageSource::LocallyEstimated;
+        ledger.record(estimate);
+
+        let totals = ledger.totals_for_project("project").unwrap();
+        assert_eq!(totals.records, 2);
+        assert_eq!(totals.provider_reported_records, 1);
+        assert_eq!(totals.locally_estimated_records, 1);
+        assert_eq!(ledger.totals_for_agent("agent").unwrap().records, 2);
+        assert_eq!(ledger.totals_for_task("task").unwrap().records, 1);
     }
 
     #[test]
