@@ -23,6 +23,7 @@ on:
       - antigem-next
     paths:
       - "app/**"
+      - "rust/**"
       - "agy_ide_bridge/**"
       - "netcap/**"
       - "termux-am-build/**"
