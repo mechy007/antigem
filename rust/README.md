@@ -2,13 +2,17 @@
 
 This workspace is an additive foundation for migrating shared domain logic out of the Android/Kotlin and Go components over time.
 
-It is intentionally separate from the existing Gradle and Go workspaces. The current APK does not link these crates yet. No existing provider, database, screen, terminal, bridge or automation path is replaced by this initial commit.
+It is intentionally separate from the existing Gradle and Go workspaces. The current APK does not link these crates yet. No existing provider, database, screen, terminal, bridge or automation path is replaced by this initial Rust layer.
 
 ## Crates
 
 - antigem-core: validated identifiers and shared time primitives.
 - agent-protocol: provider-neutral agent descriptors, collaboration messages, task lifecycle and dependency graph validation.
+- agent-registry: capability-driven routing, availability and transparent resource-aware team selection.
+- collaboration-runtime: independent-analysis barrier, peer review, bounded debate, evidence-linked decisions, help requests and verified completion.
 - token-intelligence: auditable usage records, budget decisions and deterministic relevance-aware context selection.
+- workspace-schema: portable project manifests, JSON Canvas interchange, card capability declarations and safe flow graphs.
+- github-integration: typed repository operations, least-privilege scopes and exact-operation approval checks.
 
 ## Local checks
 
@@ -16,9 +20,9 @@ From the repository root:
 
     cargo fmt --manifest-path rust/Cargo.toml --all -- --check
     cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
-    cargo test --manifest-path rust/Cargo.toml --workspace
+    cargo test --manifest-path rust/Cargo.toml --workspace --all-targets
 
-The CI workflow runs the same checks on changes to this workspace.
+The Rust CI workflow runs these checks on changes to this workspace.
 
 ## Integration rule
 
