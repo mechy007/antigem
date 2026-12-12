@@ -312,7 +312,7 @@ mod tests {
         let request = request(Capability::WorkspaceWrite, RiskLevel::Moderate, true);
         let grant = grant(&request);
         assert_eq!(
-            authorize(&Policy::default(), &request, &[grant.clone()], None, 200),
+            authorize(&Policy::default(), &request, std::slice::from_ref(&grant), None, 200),
             Authorization::AllowedByGrant
         );
 
@@ -329,11 +329,11 @@ mod tests {
         let request = request(Capability::Merge, RiskLevel::High, false);
         let grant = grant(&request);
         assert_eq!(
-            authorize(&Policy::default(), &request, &[grant.clone()], None, 200),
+            authorize(&Policy::default(), &request, std::slice::from_ref(&grant), None, 200),
             Authorization::AwaitingApproval
         );
         assert_eq!(
-            authorize(&Policy::default(), &request, &[grant.clone()], Some(&proof(&request)), 200),
+            authorize(&Policy::default(), &request, std::slice::from_ref(&grant), Some(&proof(&request)), 200),
             Authorization::AllowedAfterApproval
         );
 
