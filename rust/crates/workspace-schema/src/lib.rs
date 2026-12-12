@@ -81,17 +81,24 @@ impl WorkspacePath {
         }
 
         let candidate = canonical_parent.join(file_name);
-        if candidate.exists() {
-            let resolved = candidate.canonicalize()?;
-            if !resolved.starts_with(&canonical_root) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "workspace destination resolves outside its root",
-                ));
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "workspace destination must not be a symbolic link",
+            )),
+            Ok(_) => {
+                let resolved = candidate.canonicalize()?;
+                if !resolved.starts_with(&canonical_root) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "workspace destination resolves outside its root",
+                    ));
+                }
+                Ok(resolved)
             }
-            return Ok(resolved);
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(candidate),
+            Err(error) => Err(error),
         }
-        Ok(candidate)
     }
 }
 
@@ -562,6 +569,16 @@ mod tests {
         let write_escape = WorkspacePath::new("escape/new.txt").unwrap();
         assert_eq!(
             write_escape
+                .resolve_new_file_under(&workspace)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        symlink(outside.join("missing.txt"), workspace.join("dangling")).unwrap();
+        let dangling_destination = WorkspacePath::new("dangling").unwrap();
+        assert_eq!(
+            dangling_destination
                 .resolve_new_file_under(&workspace)
                 .unwrap_err()
                 .kind(),
