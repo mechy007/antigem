@@ -131,19 +131,22 @@ object TaskEngine {
         }
     }
 
-    /** A reviewer's verdict: PASS, or ISSUES (back to the owner, at most [MAX_REWORK] rounds). */
+    /** A reviewer's verdict: only an explicit PASS completes the task; ISSUES returns it to its owner. */
     fun reviewVerdict(t: TeamTask, reviewer: String, text: String) {
         if (t.settled) return
-        val pass = text.trim().trimStart('*', '#', ' ').uppercase().startsWith("PASS")
-        if (!text.startsWith("PASS (the reviewer could not check")) ai.antigem.data.teams.growth.Growth.onReview(t, reviewer, pass, text)
+        val normalized = text.trim().trimStart('*', '#', ' ')
+        val pass = Regex("^PASS(?:\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
+        ai.antigem.data.teams.growth.Growth.onReview(t, reviewer, pass, text)
         when {
             pass -> {
                 update(t.copy(status = TaskStatus.DONE, note = "reviewed by ${nameOf(reviewer)}: pass", doneAt = now()))
                 settle(c.db.task(t.id)!!)
             }
             t.rework >= MAX_REWORK -> {
-                update(t.copy(status = TaskStatus.DONE, note = "done, review issues left: ${text.take(160)}", doneAt = now()))
-                settle(c.db.task(t.id)!!)
+                escalateForReviewDecision(
+                    t,
+                    "The reviewer still found issues after $MAX_REWORK repair attempts. The task has NOT been marked complete. Review the findings and decide whether to reassign or accept the remaining issues.\n\n${text.take(1_200)}"
+                )
             }
             else -> {
                 update(t.copy(status = TaskStatus.DOING, rework = t.rework + 1, note = "review by ${nameOf(reviewer)} found issues"))
@@ -151,6 +154,59 @@ object TaskEngine {
                     text = "${nameOf(reviewer)} reviewed your work and found issues. Fix them, then finish again:\n$text", priority = 3, rootId = t.rootId))
                 Scheduler.kick()
             }
+        }
+    }
+
+    /** A failed or unavailable reviewer is never converted into a synthetic PASS. */
+    fun reviewUnavailable(t: TeamTask, reviewer: String, why: String) {
+        if (t.settled) return
+        escalateForReviewDecision(
+            t,
+            "The reviewer ${nameOf(reviewer)} could not verify this work (${why.take(300)}). The task has NOT been marked complete. Reassign the reviewer or inspect the evidence before deciding."
+        )
+    }
+
+    private fun escalateForReviewDecision(t: TeamTask, question: String) {
+        val userRequested = t.requester == "user"
+        val status = if (userRequested) TaskStatus.NEEDS_YOU else TaskStatus.WAITING
+        update(t.copy(
+            status = status,
+            question = question.take(2_000),
+            note = "review decision needed; not verified",
+            doneAt = null
+        ))
+        c.db.addActivity(
+            "task",
+            "Task #${t.num} needs a human review decision; it was not marked complete.",
+            memberId = t.owner,
+            taskId = t.id
+        )
+        if (userRequested) {
+            t.cardChat?.let { chat ->
+                val seq = c.db.addLine(ChatLine(
+                    chatId = chat,
+                    speaker = "core",
+                    text = "Task #${t.num} needs your review decision:\n$question",
+                    taskRef = t.id,
+                    level = 2
+                ))
+                c.db.chat(chat)?.let { ai.antigem.data.teams.attention.TeamNotifier.onCore(it, "Task #${t.num}", question, seq) }
+            }
+        } else {
+            val row = t.requesterSession?.let { c.db.session(it) }
+            c.post(Letter(
+                id = "l_" + UUID.randomUUID().toString().take(12),
+                to = t.requester,
+                kind = "question",
+                from = "core",
+                priority = 3,
+                rootId = t.rootId,
+                taskId = if (row?.place == Place.TASK) row.taskId else null,
+                chatId = if (row?.place == Place.CHAT || row?.place == Place.SIDE) row.chatId else null,
+                replyToSession = row?.id,
+                text = "Task #${t.num} needs a review decision: $question"
+            ))
+            Scheduler.kick()
         }
     }
 
