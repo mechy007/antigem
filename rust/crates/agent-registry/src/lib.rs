@@ -6,7 +6,6 @@
 //! windows remain unknown unless the caller explicitly allows them.
 
 use agent_protocol::{AgentAvailability, AgentDescriptor};
-use antigem_core::StableId;
 use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,7 +130,8 @@ pub fn select_team(ranked: &[RankedAgent], task: &TaskProfile) -> Vec<RankedAgen
             }
             let id = candidate.offer.descriptor.id.as_str().to_owned();
             let provider = candidate.offer.descriptor.provider_id.clone();
-            if selected_ids.insert(id) && selected_providers.insert(provider) {
+            if !selected_providers.contains(&provider) && selected_ids.insert(id) {
+                selected_providers.insert(provider);
                 selected.push(candidate.clone());
             }
         }
@@ -154,6 +154,7 @@ pub fn select_team(ranked: &[RankedAgent], task: &TaskProfile) -> Vec<RankedAgen
 mod tests {
     use super::*;
     use agent_protocol::AgentCapability;
+    use antigem_core::StableId;
     use antigem_core::StableId;
 
     fn offer(id: &str, provider: &str, quality: u16, availability: AgentAvailability) -> AgentOffer {
@@ -188,7 +189,7 @@ mod tests {
 
     #[test]
     fn only_capable_available_and_budget_safe_agents_are_ranked() {
-        let mut offline = offer("offline", "p1", 1000, AgentAvailability::Unavailable);
+        let offline = offer("offline", "p1", 1000, AgentAvailability::Unavailable);
         let mut limited = offer("limited", "p2", 1000, AgentAvailability::Available);
         limited.remaining_budget_tokens = Some(100);
         let mut incapable = offer("incapable", "p3", 1000, AgentAvailability::Available);

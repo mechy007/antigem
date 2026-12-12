@@ -3,7 +3,7 @@
 //! Explicit multi-agent collaboration lifecycle with an independent-analysis barrier,
 //! peer review, bounded debate, evidence-linked decisions and verified completion.
 
-use agent_protocol::{CollaborationMessage, DecisionRecord, EvidenceReference, MessageKind, WorkPhase};
+use agent_protocol::{CollaborationMessage, DecisionRecord, EvidenceReference};
 use antigem_core::{StableId, TimestampMillis};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -156,6 +156,10 @@ impl CollaborationSession {
         } else {
             self.analyses.values().collect()
         }
+    }
+
+    pub fn active_debate_topic(&self) -> Option<&str> {
+        self.active_debate_topic.as_deref()
     }
 
     pub fn reviews(&self) -> &[PeerReview] {
@@ -478,7 +482,9 @@ mod tests {
         session.begin_collaboration().unwrap();
         session.begin_peer_review().unwrap();
         session.begin_debate("which design?".into()).unwrap();
+        assert_eq!(session.active_debate_topic(), Some("which design?"));
         session.finish_debate().unwrap();
+        assert_eq!(session.active_debate_topic(), None);
         assert!(matches!(
             session.record_decision(id("decision"), "option".into(), "reason".into(), vec![], vec![], 3),
             Err(CollaborationError::MissingDecisionEvidence)
