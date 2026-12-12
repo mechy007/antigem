@@ -29,7 +29,7 @@ The recursive Git tree contains 1,714 entries: 1,401 tracked file blobs and two 
 - MainActivity retains multiple app screens while switching to preserve state. Lifecycle and memory behaviour must be regression-tested.
 - version.json controls the app and bridge version metadata; do not make casual version-file edits on a feature branch.
 - The existing release workflow is triggered from standalone and builds signed release variants. It is not a development-branch debug-build workflow.
-- Release signing now reads the keystore path, store password, key alias and key password from environment variables. The release workflow requires the corresponding repository secrets; no signing passwords remain hardcoded in the Gradle file.
+- Release signing now reads the keystore path, store password, key alias and key password from environment variables. The release workflow requires `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD` repository secrets; no signing passwords remain hardcoded in the Gradle file.
 - The main manifest declares cleartext traffic and a network security config; exact permitted hosts and call-site requirements remain to be audited.
 
 ## Implementation added on antigem-next
