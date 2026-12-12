@@ -11,6 +11,154 @@ use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ObservationSource {
+    ProviderReported,
+    LocallyEstimated,
+    Unknown,
+}
+
+/// Context-window capacity belongs to a model. It is not an account quota, rate limit or billing budget.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelContextWindow {
+    pub provider_id: String,
+    pub model_id: String,
+    pub max_input_tokens: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub source: ObservationSource,
+    pub observed_at_ms: TimestampMillis,
+}
+
+/// Provider limits are separate dimensions and time windows; none is inferred from a context window.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderLimitMetric {
+    InputTokens,
+    OutputTokens,
+    TotalTokens,
+    Requests,
+    CostMicrosUsd,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderLimitWindow {
+    Rolling { window_millis: u64 },
+    DailyUtc,
+    MonthlyUtc,
+    AccountLifetime,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProviderLimitSnapshot {
+    pub provider_id: String,
+    pub model_id: Option<String>,
+    pub metric: ProviderLimitMetric,
+    pub window: ProviderLimitWindow,
+    pub limit: Option<u64>,
+    pub remaining: Option<u64>,
+    pub resets_at_ms: Option<TimestampMillis>,
+    pub source: ObservationSource,
+    pub observed_at_ms: TimestampMillis,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnknownLimitPolicy {
+    Pause,
+    AllowWithWarning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RequestEnvelope {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub request_count: u64,
+    /// Integer micro-USD avoids floating-point rounding in budget enforcement.
+    pub estimated_cost_micros_usd: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProviderLimitDecision {
+    Allow,
+    AllowWithUnknownLimit,
+    ReduceInput { max_input_tokens: u64 },
+    Pause { metric: ProviderLimitMetric, reason: LimitPauseReason },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LimitPauseReason {
+    UnknownRemaining,
+    UnknownCostEstimate,
+    LimitExhausted,
+    RequestExceedsRemaining,
+}
+
+/// Evaluates one observed provider limit against a proposed request.
+/// Context-window limits are deliberately not accepted here; callers validate those separately.
+/// Unknown values fail closed by default unless the user explicitly chooses AllowWithWarning.
+pub fn evaluate_provider_limit(
+    snapshot: &ProviderLimitSnapshot,
+    request: RequestEnvelope,
+    unknown_policy: UnknownLimitPolicy,
+) -> ProviderLimitDecision {
+    let Some(remaining) = snapshot.remaining else {
+        return match unknown_policy {
+            UnknownLimitPolicy::Pause => ProviderLimitDecision::Pause {
+                metric: snapshot.metric.clone(),
+                reason: LimitPauseReason::UnknownRemaining,
+            },
+            UnknownLimitPolicy::AllowWithWarning => ProviderLimitDecision::AllowWithUnknownLimit,
+        };
+    };
+
+    let required = match snapshot.metric {
+        ProviderLimitMetric::InputTokens => request.input_tokens,
+        ProviderLimitMetric::OutputTokens => request.output_tokens,
+        ProviderLimitMetric::TotalTokens => match request.input_tokens.checked_add(request.output_tokens) {
+            Some(value) => value,
+            None => return ProviderLimitDecision::Pause {
+                metric: snapshot.metric.clone(),
+                reason: LimitPauseReason::RequestExceedsRemaining,
+            },
+        },
+        ProviderLimitMetric::Requests => request.request_count,
+        ProviderLimitMetric::CostMicrosUsd => match request.estimated_cost_micros_usd {
+            Some(value) => value,
+            None => return match unknown_policy {
+                UnknownLimitPolicy::Pause => ProviderLimitDecision::Pause {
+                    metric: snapshot.metric.clone(),
+                    reason: LimitPauseReason::UnknownCostEstimate,
+                },
+                UnknownLimitPolicy::AllowWithWarning => ProviderLimitDecision::AllowWithUnknownLimit,
+            },
+        },
+    };
+
+    if required <= remaining {
+        return ProviderLimitDecision::Allow;
+    }
+
+    match snapshot.metric {
+        ProviderLimitMetric::InputTokens | ProviderLimitMetric::TotalTokens => {
+            let max_input_tokens = remaining.saturating_sub(request.output_tokens);
+            if max_input_tokens < request.input_tokens {
+                ProviderLimitDecision::ReduceInput { max_input_tokens }
+            } else {
+                ProviderLimitDecision::Allow
+            }
+        }
+        _ if remaining == 0 => ProviderLimitDecision::Pause {
+            metric: snapshot.metric.clone(),
+            reason: LimitPauseReason::LimitExhausted,
+        },
+        _ => ProviderLimitDecision::Pause {
+            metric: snapshot.metric.clone(),
+            reason: LimitPauseReason::RequestExceedsRemaining,
+        },
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UsageSource {
     ProviderReported,
     LocallyEstimated,
@@ -419,6 +567,70 @@ mod tests {
         assert_eq!(selected.included_ids, vec!["policy", "optional-high"]);
         assert_eq!(selected.excluded_ids, vec!["optional-low"]);
         assert_eq!(selected.estimated_tokens, 300);
+    }
+
+    #[test]
+    fn context_window_and_provider_quota_are_distinct_and_limits_fail_closed() {
+        let context = ModelContextWindow {
+            provider_id: "provider-a".into(),
+            model_id: "model-x".into(),
+            max_input_tokens: Some(32_000),
+            max_output_tokens: Some(4_000),
+            source: ObservationSource::ProviderReported,
+            observed_at_ms: 1,
+        };
+        assert_eq!(context.max_input_tokens, Some(32_000));
+
+        let request = RequestEnvelope {
+            input_tokens: 900,
+            output_tokens: 100,
+            request_count: 1,
+            estimated_cost_micros_usd: Some(25),
+        };
+        let quota = ProviderLimitSnapshot {
+            provider_id: "provider-a".into(),
+            model_id: Some("model-x".into()),
+            metric: ProviderLimitMetric::TotalTokens,
+            window: ProviderLimitWindow::Rolling { window_millis: 60_000 },
+            limit: Some(1_000),
+            remaining: Some(700),
+            resets_at_ms: Some(60_000),
+            source: ObservationSource::ProviderReported,
+            observed_at_ms: 1,
+        };
+        assert_eq!(
+            evaluate_provider_limit(&quota, request, UnknownLimitPolicy::Pause),
+            ProviderLimitDecision::ReduceInput { max_input_tokens: 600 }
+        );
+    }
+
+    #[test]
+    fn unknown_rate_limits_pause_by_default_and_can_only_be_allowed_explicitly() {
+        let snapshot = ProviderLimitSnapshot {
+            provider_id: "provider-a".into(),
+            model_id: None,
+            metric: ProviderLimitMetric::Requests,
+            window: ProviderLimitWindow::DailyUtc,
+            limit: None,
+            remaining: None,
+            resets_at_ms: None,
+            source: ObservationSource::Unknown,
+            observed_at_ms: 1,
+        };
+        let request = RequestEnvelope {
+            input_tokens: 100,
+            output_tokens: 20,
+            request_count: 1,
+            estimated_cost_micros_usd: None,
+        };
+        assert!(matches!(
+            evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::Pause),
+            ProviderLimitDecision::Pause { reason: LimitPauseReason::UnknownRemaining, .. }
+        ));
+        assert_eq!(
+            evaluate_provider_limit(&snapshot, request, UnknownLimitPolicy::AllowWithWarning),
+            ProviderLimitDecision::AllowWithUnknownLimit
+        );
     }
 
     #[test]

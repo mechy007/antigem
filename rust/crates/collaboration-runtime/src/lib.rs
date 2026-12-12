@@ -65,6 +65,8 @@ pub struct VerificationResult {
 pub enum CollaborationError {
     NoParticipants,
     UnknownAgent(String),
+    DuplicateParticipant(String),
+    MissingPeerReviews { unreviewed_subjects: Vec<String> },
     WrongPhase {
         expected: CollaborationPhase,
         actual: CollaborationPhase,
@@ -122,7 +124,7 @@ impl CollaborationSession {
         let mut seen = HashSet::new();
         for participant in &participants {
             if !seen.insert(participant.as_str().to_owned()) {
-                return Err(CollaborationError::UnknownAgent(
+                return Err(CollaborationError::DuplicateParticipant(
                     participant.as_str().to_owned(),
                 ));
             }
@@ -278,6 +280,7 @@ impl CollaborationSession {
 
     pub fn begin_debate(&mut self, topic: String) -> Result<u8, CollaborationError> {
         self.require_phase(CollaborationPhase::PeerReview)?;
+        self.require_peer_reviews()?;
         if topic.trim().is_empty() {
             return Err(CollaborationError::EmptyContent);
         }
@@ -299,6 +302,7 @@ impl CollaborationSession {
 
     pub fn proceed_to_decision_without_debate(&mut self) -> Result<(), CollaborationError> {
         self.require_phase(CollaborationPhase::PeerReview)?;
+        self.require_peer_reviews()?;
         self.phase = CollaborationPhase::Decision;
         Ok(())
     }
@@ -386,6 +390,31 @@ impl CollaborationSession {
         Ok(())
     }
 
+    fn require_peer_reviews(&self) -> Result<(), CollaborationError> {
+        // A single-agent run is supported, but it must not pretend to have an independent peer.
+        if self.participants.len() <= 1 {
+            return Ok(());
+        }
+
+        let unreviewed_subjects: Vec<String> = self
+            .participants
+            .iter()
+            .filter(|subject| {
+                !self
+                    .reviews
+                    .iter()
+                    .any(|review| review.subject_id == **subject && review.reviewer_id != **subject)
+            })
+            .map(|subject| subject.as_str().to_owned())
+            .collect();
+
+        if unreviewed_subjects.is_empty() {
+            Ok(())
+        } else {
+            Err(CollaborationError::MissingPeerReviews { unreviewed_subjects })
+        }
+    }
+
     fn is_participant(&self, agent: &StableId) -> bool {
         self.participants.iter().any(|candidate| candidate == agent)
     }
@@ -463,6 +492,29 @@ mod tests {
         }]
     }
 
+    fn add_cross_reviews(session: &mut CollaborationSession) {
+        session
+            .add_review(PeerReview {
+                reviewer_id: id("agent-a"),
+                subject_id: id("agent-b"),
+                verdict: ReviewVerdict::Pass,
+                findings: "Reviewed the proposal".into(),
+                evidence: evidence(),
+                reviewed_at_ms: 2,
+            })
+            .unwrap();
+        session
+            .add_review(PeerReview {
+                reviewer_id: id("agent-b"),
+                subject_id: id("agent-a"),
+                verdict: ReviewVerdict::Pass,
+                findings: "Reviewed the proposal".into(),
+                evidence: evidence(),
+                reviewed_at_ms: 2,
+            })
+            .unwrap();
+    }
+
     #[test]
     fn independent_analyses_are_hidden_until_every_participant_submits() {
         let mut session = session();
@@ -494,6 +546,11 @@ mod tests {
             .unwrap();
         session.begin_collaboration().unwrap();
         session.begin_peer_review().unwrap();
+        assert!(matches!(
+            session.proceed_to_decision_without_debate(),
+            Err(CollaborationError::MissingPeerReviews { .. })
+        ));
+        add_cross_reviews(&mut session);
         session.proceed_to_decision_without_debate().unwrap();
         session
             .record_decision(
@@ -528,6 +585,11 @@ mod tests {
             .unwrap();
         session.begin_collaboration().unwrap();
         session.begin_peer_review().unwrap();
+        assert!(matches!(
+            session.begin_debate("which design?".into()),
+            Err(CollaborationError::MissingPeerReviews { .. })
+        ));
+        add_cross_reviews(&mut session);
         session.begin_debate("which design?".into()).unwrap();
         assert_eq!(session.active_debate_topic(), Some("which design?"));
         session.finish_debate().unwrap();
