@@ -60,7 +60,7 @@ A Morphy-inspired sample workspace has been added under templates/morphy-style-w
 ### GitHub and Morphy work
 
 - The existing GitHub CLI login/repository/clone integration was inspected; a second authentication stack is not being created.
-- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs is under review in PR # [see the branch/PR for current state]. It is not yet part of antigem-next.
+- A read-only repository activity dashboard for open pull requests, issues and recent Actions runs is under review in [PR #1](https://github.com/mechy007/antigem/pull/1). It is not yet part of antigem-next.
 - The Morphy-style workspace template is plain JSON, Markdown and JSON Canvas. The Android app does not yet render or import this new canvas format.
 
 ## Validation status at this audit update
