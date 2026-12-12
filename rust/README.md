@@ -13,6 +13,7 @@ It is intentionally separate from the existing Gradle and Go workspaces. The cur
 - token-intelligence: auditable usage records, budget decisions and deterministic relevance-aware context selection.
 - workspace-schema: portable project manifests, JSON Canvas interchange, card capability declarations and safe flow graphs.
 - github-integration: typed repository operations, least-privilege scopes and exact-operation approval checks.
+- execution-policy: one exact-scope capability and user-approval policy for agents, plugins, cards, workflows and remote workers.
 
 ## Local checks
 

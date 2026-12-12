@@ -8,6 +8,7 @@ members = [
     "crates/collaboration-runtime",
     "crates/workspace-schema",
     "crates/github-integration",
+    "crates/execution-policy",
 ]
 
 [workspace.package]
