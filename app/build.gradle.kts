@@ -215,7 +215,7 @@ android {
 
     // the glibc runtime of this build's CPU (assets/glibc-min-<abi>.tar.xz)
     sourceSets.getByName("main").assets.srcDir("src/abi/$targetAbi/assets")
-    sourceSets.getByName("main").jniLibs.srcDir(rustJniLibsDir)
+    sourceSets.getByName("main").jniLibs.srcDir(rustJniLibsDir.get().asFile)
     // a beta release is "AntiGem Beta" on the home screen (src/beta/res); debug builds stay "AntiGem Dev"
     if (isBetaBuild) sourceSets.getByName("release").res.srcDir("src/beta/res")
 
