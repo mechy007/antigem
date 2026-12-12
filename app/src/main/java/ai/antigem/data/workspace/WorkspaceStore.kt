@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -44,6 +45,8 @@ object WorkspaceStore {
     val notes: StateFlow<List<WorkspaceNote>> = _notes.asStateFlow()
     private val _ready = MutableStateFlow(false)
     private var atomicFile: AtomicFile? = null
+    /** A malformed or future-version file is preserved; writes stay disabled until it can be read safely. */
+    private var loadFailure: Exception? = null
 
     /** Safe to call repeatedly from Activity recreation or Compose. */
     @Synchronized
@@ -62,9 +65,15 @@ object WorkspaceStore {
         mutex.withLock {
             try {
                 val file = atomicFile ?: return@withLock
-                val root = runCatching {
+                val root = try {
                     file.openRead().bufferedReader(StandardCharsets.UTF_8).use { JSONObject(it.readText()) }
-                }.getOrNull()
+                } catch (_: FileNotFoundException) {
+                    // First launch: no workspace file exists yet.
+                    null
+                } catch (error: Exception) {
+                    loadFailure = error
+                    throw error
+                }
                 if (root != null) {
                     val version = root.optInt("schemaVersion", 0)
                     require(version in 1..SCHEMA_VERSION) { "Unsupported workspace schema: $version" }
@@ -129,6 +138,9 @@ object WorkspaceStore {
 
     private fun write(notes: List<WorkspaceNote>) {
         val target = atomicFile ?: error("WorkspaceStore has not been initialized")
+        loadFailure?.let { failure ->
+            throw IllegalStateException("The existing workspace file could not be read; it was preserved and no changes were written.", failure)
+        }
         val root = JSONObject()
             .put("schemaVersion", SCHEMA_VERSION)
             .put("notes", JSONArray().apply {
