@@ -580,11 +580,11 @@ pub struct BudgetScope {
 
 impl BudgetScope {
     fn matches(&self, request: &UsageScope) -> bool {
-        self.provider_id.as_ref().is_none_or(|value| value == &request.provider_id)
-            && self.model_id.as_ref().is_none_or(|value| value == &request.model_id)
-            && self.project_id.as_ref().is_none_or(|value| request.project_id.as_ref() == Some(value))
-            && self.agent_id.as_ref().is_none_or(|value| request.agent_id.as_ref() == Some(value))
-            && self.task_id.as_ref().is_none_or(|value| request.task_id.as_ref() == Some(value))
+        self.provider_id.as_ref().map_or(true, |value| value == &request.provider_id)
+            && self.model_id.as_ref().map_or(true, |value| value == &request.model_id)
+            && self.project_id.as_ref().map_or(true, |value| request.project_id.as_ref() == Some(value))
+            && self.agent_id.as_ref().map_or(true, |value| request.agent_id.as_ref() == Some(value))
+            && self.task_id.as_ref().map_or(true, |value| request.task_id.as_ref() == Some(value))
     }
 }
 
@@ -1047,6 +1047,110 @@ mod tests {
                 max_input_tokens: 32_000
             }
         );
+    }
+
+    #[test]
+    fn hierarchical_budgets_reserve_atomically_across_project_and_provider_caps() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "project-cap".into(),
+            scope: BudgetScope { project_id: Some("project-a".into()), ..BudgetScope::default() },
+            max_total_tokens: 500,
+            reserve_tokens: 100,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+        controller.add_account(BudgetAccount {
+            id: "provider-model-cap".into(),
+            scope: BudgetScope {
+                provider_id: Some("provider-a".into()),
+                model_id: Some("model-x".into()),
+                ..BudgetScope::default()
+            },
+            max_total_tokens: 350,
+            reserve_tokens: 0,
+            used_tokens: 0,
+            reserved_tokens: 0,
+        }).unwrap();
+
+        let scope = UsageScope {
+            provider_id: "provider-a".into(),
+            model_id: "model-x".into(),
+            project_id: Some("project-a".into()),
+            agent_id: Some("agent-1".into()),
+            task_id: Some("task-1".into()),
+        };
+        controller.reserve("reservation-1", scope.clone(), TokenEstimate {
+            input_tokens: 200,
+            output_tokens: 100,
+        }, 1).unwrap();
+        assert_eq!(controller.remaining_tokens("project-cap"), Some(100));
+        assert_eq!(controller.remaining_tokens("provider-model-cap"), Some(50));
+
+        assert_eq!(
+            controller.reserve("reservation-2", scope.clone(), TokenEstimate {
+                input_tokens: 40,
+                output_tokens: 20,
+            }, 2),
+            Err(BudgetControllerError::InsufficientBudget {
+                account_id: "provider-model-cap".into(),
+                remaining_tokens: 50,
+                requested_tokens: 60,
+            })
+        );
+        // Failed reservations do not partially reserve the broader project account.
+        assert_eq!(controller.remaining_tokens("project-cap"), Some(100));
+        controller.settle("reservation-1", 320).unwrap();
+        assert_eq!(controller.remaining_tokens("project-cap"), Some(80));
+        assert_eq!(controller.remaining_tokens("provider-model-cap"), Some(30));
+    }
+
+    #[test]
+    fn cancelling_a_reservation_releases_every_matching_account() {
+        let mut controller = BudgetController::default();
+        controller.add_account(BudgetAccount {
+            id: "agent-cap".into(),
+            scope: BudgetScope { agent_id: Some("agent-1".into()), ..BudgetScope::default() },
+            max_total_tokens: 1_000,
+            reserve_tokens: 100,
+            used_tokens: 200,
+            reserved_tokens: 0,
+        }).unwrap();
+        let scope = UsageScope {
+            provider_id: "p".into(),
+            model_id: "m".into(),
+            project_id: Some("project".into()),
+            agent_id: Some("agent-1".into()),
+            task_id: Some("task".into()),
+        };
+        controller.reserve("r1", scope, TokenEstimate { input_tokens: 300, output_tokens: 100 }, 1).unwrap();
+        assert_eq!(controller.remaining_tokens("agent-cap"), Some(200));
+        controller.cancel("r1").unwrap();
+        assert_eq!(controller.remaining_tokens("agent-cap"), Some(600));
+        assert!(controller.reservations().is_empty());
+    }
+
+    #[test]
+    fn usage_ledger_can_report_project_agent_task_and_provenance_totals() {
+        let mut ledger = UsageLedger::default();
+        let mut provider = record("p", "m", 100, 20, 10);
+        provider.project_id = Some("project".into());
+        provider.agent_id = Some("agent".into());
+        provider.task_id = Some("task".into());
+        ledger.record(provider);
+        let mut estimate = record("p", "m", 40, 10, 0);
+        estimate.project_id = Some("project".into());
+        estimate.agent_id = Some("agent".into());
+        estimate.task_id = Some("other-task".into());
+        estimate.source = UsageSource::LocallyEstimated;
+        ledger.record(estimate);
+
+        let totals = ledger.totals_for_project("project").unwrap();
+        assert_eq!(totals.records, 2);
+        assert_eq!(totals.provider_reported_records, 1);
+        assert_eq!(totals.locally_estimated_records, 1);
+        assert_eq!(ledger.totals_for_agent("agent").unwrap().records, 2);
+        assert_eq!(ledger.totals_for_task("task").unwrap().records, 1);
     }
 
     #[test]
