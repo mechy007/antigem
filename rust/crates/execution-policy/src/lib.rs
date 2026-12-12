@@ -87,8 +87,10 @@ impl ActionRequest {
         }) {
             return Err(RequestError::InvalidIdempotencyKey);
         }
-        if matches!(self.capability, Capability::Purchase | Capability::DestructiveDelete)
-            && self.risk < RiskLevel::High
+        if matches!(
+            self.capability,
+            Capability::Purchase | Capability::DestructiveDelete
+        ) && self.risk < RiskLevel::High
         {
             return Err(RequestError::SensitiveActionMustBeHighRisk);
         }
@@ -230,7 +232,9 @@ pub fn authorize(
         return Authorization::DeniedUntrustedGrant;
     }
     if grant.issued_at_ms > now_ms
-        || grant.expires_at_ms.is_some_and(|expiry| expiry <= grant.issued_at_ms)
+        || grant
+            .expires_at_ms
+            .is_some_and(|expiry| expiry <= grant.issued_at_ms)
     {
         return Authorization::DeniedInvalidGrant;
     }
@@ -312,7 +316,13 @@ mod tests {
         let request = request(Capability::WorkspaceWrite, RiskLevel::Moderate, true);
         let grant = grant(&request);
         assert_eq!(
-            authorize(&Policy::default(), &request, std::slice::from_ref(&grant), None, 200),
+            authorize(
+                &Policy::default(),
+                &request,
+                std::slice::from_ref(&grant),
+                None,
+                200
+            ),
             Authorization::AllowedByGrant
         );
 
@@ -329,11 +339,23 @@ mod tests {
         let request = request(Capability::Merge, RiskLevel::High, false);
         let grant = grant(&request);
         assert_eq!(
-            authorize(&Policy::default(), &request, std::slice::from_ref(&grant), None, 200),
+            authorize(
+                &Policy::default(),
+                &request,
+                std::slice::from_ref(&grant),
+                None,
+                200
+            ),
             Authorization::AwaitingApproval
         );
         assert_eq!(
-            authorize(&Policy::default(), &request, std::slice::from_ref(&grant), Some(&proof(&request)), 200),
+            authorize(
+                &Policy::default(),
+                &request,
+                std::slice::from_ref(&grant),
+                Some(&proof(&request)),
+                200
+            ),
             Authorization::AllowedAfterApproval
         );
 
