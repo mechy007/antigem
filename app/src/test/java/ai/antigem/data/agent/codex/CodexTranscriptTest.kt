@@ -18,8 +18,14 @@ import org.junit.Test
  */
 class CodexTranscriptTest {
 
-    private fun resource(name: String): String =
-        javaClass.classLoader!!.getResource("codex/$name")!!.readText()
+    private fun resource(name: String): String {
+        val url = javaClass.classLoader?.getResource("codex/$name")
+        org.junit.Assume.assumeTrue(
+            "Recorded Codex fixture codex/$name is not included in this source checkout",
+            url != null
+        )
+        return requireNotNull(url).readText()
+    }
 
     private fun replay(t: CodexTranscript, file: String, skipLast: Int = 0) {
         val lines = resource(file).lines().filter { it.isNotBlank() }
