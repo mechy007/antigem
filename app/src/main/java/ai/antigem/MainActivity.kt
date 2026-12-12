@@ -542,9 +542,17 @@ class MainActivity : ComponentActivity() {
                             onLater = { hasSkippedInstaller = true }
                         )
                     } else {
-                        BackHandler(enabled = currentViewMode != AppViewMode.CHAT && currentViewMode != AppViewMode.BROWSER) {
-                            currentViewMode =
-                                if (previousViewMode != currentViewMode && previousViewMode != AppViewMode.BROWSER) previousViewMode else AppViewMode.CHAT
+                        BackHandler(
+                            enabled = (currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace) ||
+                                (currentViewMode != AppViewMode.CHAT && currentViewMode != AppViewMode.BROWSER)
+                        ) {
+                            if (currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace) {
+                                // Android Back from an open conversation returns to the primary workspace first.
+                                showChatWithinWorkspace = false
+                            } else {
+                                currentViewMode =
+                                    if (previousViewMode != currentViewMode && previousViewMode != AppViewMode.BROWSER) previousViewMode else AppViewMode.CHAT
+                            }
                         }
 
                         val terminalSessions by ai.antigem.data.local.LocalTerminalManager.sessions.collectAsState()
