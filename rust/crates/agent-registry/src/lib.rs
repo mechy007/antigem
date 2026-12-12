@@ -155,7 +155,6 @@ mod tests {
     use super::*;
     use agent_protocol::AgentCapability;
     use antigem_core::StableId;
-    use antigem_core::StableId;
 
     fn offer(id: &str, provider: &str, quality: u16, availability: AgentAvailability) -> AgentOffer {
         AgentOffer {
