@@ -120,7 +120,8 @@ object WorkspaceStore {
                     _canvasPositions.value = loadedPositions
                 }
             } catch (error: Exception) {
-                // Keep the original file intact for recovery; the user can still create new notes.
+                // Keep the original file intact for recovery. This also blocks writes for unsupported future schemas.
+                if (loadFailure == null) loadFailure = error
                 Log.e(TAG, "Could not load workspace; preserving the file", error)
             } finally {
                 _ready.value = true
