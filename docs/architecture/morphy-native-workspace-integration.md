@@ -2,20 +2,11 @@
 
 ## Objective
 
-Bring the useful Morphy workspace and agent-team experience into AntiGem as first-class
-application capabilities. This is not a wrapper that launches Morphy, and it is not a
-single MCP plugin. AntiGem owns the workspace model, UI, orchestration, persistence,
-provider routing, tool permissions, and lifecycle.
+Make a Morphy-inspired project canvas the primary AntiGem application workspace and multimodal interaction surface. It is the app shell users land in, not an optional feature page, separate window, external application, or MCP plugin. Chat, agents, notes, files, media, terminal, browser, and flows are workspace cards or coordinated views owned by AntiGem. AntiGem owns the workspace model, UI, orchestration, persistence, provider routing, tool permissions, and lifecycle.
 
 ## Source and licensing boundary
 
-The public Morphy product documentation describes a desktop application and its
-workspace concepts. Its security page identifies
-`github.com/casperaap/morphy-releases-` as the location for published installers and
-release files. That is not evidence of an application source repository or a reusable
-source-code licence. Until an actual source repository and licence are verified, AntiGem
-must implement compatible concepts independently and must not copy proprietary code,
-assets, branding, or bundled binaries.
+Morphy’s official Security page states that its application source code is not public. Therefore direct source-code integration is not available on the evidence currently published. AntiGem must independently implement the useful workspace and multimodal concepts using its own Kotlin, Compose, and Rust code. Do not copy Morphy proprietary code, assets, branding, or binaries. Revisit this boundary only if the user supplies a separately authorised source archive and a licence that permits the intended use.
 
 Reference material:
 - https://www.appmorphy.com/docs
