@@ -24,7 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.BrowserUpdated
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
@@ -279,7 +279,7 @@ fun WorkspaceScreen(
                         WorkspaceAction("Teams", Icons.Outlined.Groups, onOpenTeams)
                         WorkspaceAction("Code", Icons.Outlined.Code, onOpenIde)
                         WorkspaceAction("Terminal", Icons.Outlined.Terminal, onOpenTerminal)
-                        WorkspaceAction("Browser", Icons.Outlined.BrowserUpdated, onOpenBrowser)
+                        WorkspaceAction("Browser", Icons.Outlined.Public, onOpenBrowser)
                         WorkspaceAction("Notes", Icons.Outlined.Notes, onOpenNotes)
                         WorkspaceAction("Files", Icons.Outlined.FolderOpen, onOpenFiles)
                         WorkspaceAction("Runs", Icons.Outlined.Send, onOpenRun)
