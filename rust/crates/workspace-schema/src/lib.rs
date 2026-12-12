@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -41,6 +43,52 @@ impl WorkspacePath {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Resolve an existing workspace file while rejecting symlinks that escape [root].
+    /// Callers must use this instead of joining untrusted paths directly.
+    pub fn resolve_existing_under(&self, root: &Path) -> io::Result<PathBuf> {
+        let canonical_root = root.canonicalize()?;
+        let candidate = canonical_root.join(&self.0);
+        let resolved = candidate.canonicalize()?;
+        if !resolved.starts_with(&canonical_root) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "workspace path resolves outside its root",
+            ));
+        }
+        Ok(resolved)
+    }
+
+    /// Resolve a new-file destination after canonicalizing its existing parent directory.
+    /// This blocks a workspace symlink from redirecting writes outside the project root.
+    pub fn resolve_new_file_under(&self, root: &Path) -> io::Result<PathBuf> {
+        let canonical_root = root.canonicalize()?;
+        let relative = Path::new(&self.0);
+        let file_name = relative.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "workspace destination has no file name")
+        })?;
+        let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+        let canonical_parent = canonical_root.join(parent).canonicalize()?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "workspace destination parent resolves outside its root",
+            ));
+        }
+
+        let candidate = canonical_parent.join(file_name);
+        if candidate.exists() {
+            let resolved = candidate.canonicalize()?;
+            if !resolved.starts_with(&canonical_root) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "workspace destination resolves outside its root",
+                ));
+            }
+            return Ok(resolved);
+        }
+        Ok(candidate)
     }
 }
 
@@ -469,6 +517,69 @@ mod tests {
             steps: vec![step("a", &[]), step("b", &["a"])],
         };
         assert!(dag.validate().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_file_resolution_rejects_symlink_escape_for_reads_and_writes() {
+        use std::os::unix::fs::symlink;
+        use std::{fs, time::SystemTime};
+
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "antigem-workspace-path-{}-{unique}",
+            std::process::id()
+        ));
+        let workspace = root.join("workspace");
+        let outside = root.join("outside");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(workspace.join("inside.txt"), "inside").unwrap();
+        fs::write(outside.join("secret.txt"), "secret").unwrap();
+
+        let valid = WorkspacePath::new("workspace/inside.txt").unwrap();
+        assert_eq!(
+            valid.resolve_existing_under(&root).unwrap(),
+            workspace.join("inside.txt").canonicalize().unwrap()
+        );
+
+        symlink(&outside, workspace.join("escape")).unwrap();
+        let read_escape = WorkspacePath::new("workspace/escape/secret.txt").unwrap();
+        assert_eq!(
+            read_escape.resolve_existing_under(&root).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        let write_escape = WorkspacePath::new("workspace/escape/new.txt").unwrap();
+        assert_eq!(
+            write_escape.resolve_new_file_under(&root).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_new_file_resolution_returns_a_path_under_the_canonical_root() {
+        use std::{fs, time::SystemTime};
+
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "antigem-workspace-new-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("workspace")).unwrap();
+        let path = WorkspacePath::new("workspace/new.txt").unwrap();
+        let resolved = path.resolve_new_file_under(&root).unwrap();
+        assert!(resolved.starts_with(root.canonicalize().unwrap()));
+        assert!(!resolved.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

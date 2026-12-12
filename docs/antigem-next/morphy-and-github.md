@@ -46,7 +46,7 @@ A proposed AntiGem workspace layout (not yet a migration of existing app data):
 
 The application may store large or sensitive records in SQLite while exposing portable exports. A stable ID links a database record to a file artifact. Do not assume every existing AntiGem chat or note already uses this new layout; migration must be explicit and reversible.
 
-Canvas import/export should preserve unknown JSON properties where possible. AntiGem-specific extensions belong in a namespaced property, not by changing standard JSON Canvas fields.
+Canvas import/export should preserve unknown JSON properties where possible. AntiGem-specific extensions belong in a namespaced property, not by changing standard JSON Canvas fields. Workspace file references are lexically validated and must be resolved through canonical-root checks at the filesystem boundary; checking for `..` alone does not prevent a symlink inside a project from escaping the project root.
 
 ### Card and plugin safety
 
