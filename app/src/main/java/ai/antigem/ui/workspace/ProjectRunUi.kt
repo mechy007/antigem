@@ -1,0 +1,320 @@
+package ai.antigem.ui.workspace
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import ai.antigem.data.teams.Member
+import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.teams.project.AssignmentMode
+import ai.antigem.data.teams.project.AssignmentPriority
+import ai.antigem.data.teams.project.ProjectRun
+import ai.antigem.data.teams.project.ProjectRunRepository
+import ai.antigem.domain.model.AgentKind
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun ProjectRunsSection(
+    workspaceRef: String?,
+    initialObjective: String,
+    onError: (String) -> Unit
+) {
+    val version by TeamCore.version.collectAsState()
+    val members by TeamCore.members.collectAsState()
+    val runs = remember(version, workspaceRef) {
+        if (!TeamCore.attached) emptyList()
+        else TeamCore.db.projectRuns().filter { workspaceRef.isNullOrBlank() || it.workspaceRef == workspaceRef }
+    }
+    var createOpen by rememberSaveable { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Project runs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "One Planning Model boss with 2–4 Working Models",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            OutlinedButton(onClick = { createOpen = true }, enabled = members.count { it.agentKind != AgentKind.LOCAL } >= 3) {
+                Text("New run")
+            }
+        }
+        if (runs.isEmpty()) {
+            Text(
+                "No saved project runs for this workspace yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            runs.forEach { run -> ProjectRunCard(run = run, members = members) }
+        }
+    }
+
+    if (createOpen) {
+        ProjectRunCreateDialog(
+            members = members,
+            workspaceRef = workspaceRef,
+            initialObjective = initialObjective,
+            onDismiss = { createOpen = false },
+            onError = onError,
+            onCreated = { createOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
+    val byId = remember(members) { members.associateBy { it.id } }
+    val boss = byId[run.planningMemberId]
+    val workers = run.workers.map { snapshot -> byId[snapshot.memberId] }
+    Card {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(run.objective, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Boss · " + (boss?.name ?: "Unavailable member") + " · " + run.planningModel.agentId +
+                    " · " + run.planningModel.modelId.ifBlank { "default model" },
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "Workers · " + workers.joinToString { it?.name ?: "Unavailable member" },
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                run.assignmentMode.replaceFirstChar { it.uppercase() } + " · " +
+                    run.priority.replaceFirstChar { it.uppercase() } + " · " + run.status.replace('_', ' '),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (run.acceptanceCriteria.isNotEmpty()) {
+                Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Acceptance criteria", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                run.acceptanceCriteria.forEach { criterion ->
+                    Text("• " + criterion, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectRunCreateDialog(
+    members: List<Member>,
+    workspaceRef: String?,
+    initialObjective: String,
+    onDismiss: () -> Unit,
+    onError: (String) -> Unit,
+    onCreated: (ProjectRun) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val eligible = remember(members) { members.filter { it.agentKind != AgentKind.LOCAL } }
+    var planningId by rememberSaveable { mutableStateOf(eligible.firstOrNull()?.id.orEmpty()) }
+    var workerCount by rememberSaveable { mutableStateOf("2") }
+    var workerIds by rememberSaveable {
+        mutableStateOf(eligible.filter { it.id != eligible.firstOrNull()?.id }.take(2).map { it.id }.toSet())
+    }
+    var objective by rememberSaveable { mutableStateOf(initialObjective) }
+    var criteriaText by rememberSaveable { mutableStateOf("Build succeeds\nTests pass\nNo regressions in existing features") }
+    var mode by rememberSaveable { mutableStateOf(AssignmentMode.AUTOMATIC) }
+    var priority by rememberSaveable { mutableStateOf(AssignmentPriority.BALANCED) }
+    var saving by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val requiredCount = workerCount.toIntOrNull() ?: 2
+
+    val selectionValid = workerIds.size == requiredCount &&
+        workerIds.all { id -> eligible.any { it.id == id && it.id != planningId } } &&
+        planningId.isNotBlank()
+    val canSave = !saving && objective.isNotBlank() && objective.length <= 8_000 &&
+        selectionValid && eligible.any { it.id == planningId } && eligible.size >= requiredCount + 1
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Create project run") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "This saves the boss, worker roster and project policy. It does not start agent execution yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                Text("Objective", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = objective,
+                    onValueChange = { objective = it.take(8_000) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("What should the team build or accomplish?") },
+                    minLines = 3,
+                    maxLines = 6
+                )
+                Text("Planning Model · Boss", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "The boss owns planning, assignment and final acceptance. The boss is not counted as a worker.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    eligible.forEach { member ->
+                        FilterChip(
+                            selected = planningId == member.id,
+                            onClick = {
+                                planningId = member.id
+                                workerIds = workerIds - member.id
+                                if (workerIds.size < requiredCount) {
+                                    workerIds = workerIds + eligible.firstOrNull { it.id != member.id && it.id !in workerIds }?.id.orEmpty()
+                                        .takeIf { it.isNotBlank() }
+                                        .let { id -> if (id.isBlank()) workerIds else workerIds + id }
+                                }
+                            },
+                            label = { Text(member.name + " · " + member.agentKind.name) }
+                        )
+                    }
+                }
+                Text("Working Model count", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(2, 3, 4).forEach { count ->
+                        FilterChip(
+                            selected = requiredCount == count,
+                            onClick = {
+                                workerCount = count.toString()
+                                val valid = workerIds.filter { it != planningId }.toSet()
+                                workerIds = if (valid.size >= count) valid.take(count).toSet()
+                                else valid + eligible.filter { it.id != planningId && it.id !in valid }.take(count - valid.size).map { it.id }
+                            },
+                            enabled = eligible.size >= count + 1,
+                            label = { Text(count.toString()) }
+                        )
+                    }
+                }
+                Text("Working Models", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                eligible.filter { it.id != planningId }.forEach { member ->
+                    val checked = member.id in workerIds
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = checked,
+                            enabled = !saving && (checked || workerIds.size < requiredCount),
+                            onCheckedChange = { next ->
+                                workerIds = if (next) workerIds + member.id else workerIds - member.id
+                            }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(member.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                member.agentKind.name + " · " + member.workChoice.model.ifBlank { "default model" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (!selectionValid) {
+                    Text(
+                        "Select exactly " + requiredCount + " different Working Models in addition to the boss.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                Text("Assignment mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        AssignmentMode.AUTOMATIC to "Automatic",
+                        AssignmentMode.MANUAL to "Manual",
+                        AssignmentMode.HYBRID to "Hybrid"
+                    ).forEach { (value, label) ->
+                        FilterChip(selected = mode == value, onClick = { mode = value }, label = { Text(label) })
+                    }
+                }
+                Text("Assignment priority", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        AssignmentPriority.BALANCED to "Balanced",
+                        AssignmentPriority.SPEED to "Speed",
+                        AssignmentPriority.QUALITY to "Quality"
+                    ).forEach { (value, label) ->
+                        FilterChip(selected = priority == value, onClick = { priority = value }, label = { Text(label) })
+                    }
+                }
+                Text("Acceptance criteria · one per line", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = criteriaText,
+                    onValueChange = { criteriaText = it.take(8_000) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 6
+                )
+                Text(
+                    "Project: " + (workspaceRef?.takeIf { it.isNotBlank() } ?: "No active project selected"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = canSave,
+                onClick = {
+                    saving = true
+                    error = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            ProjectRunRepository.create(
+                                planningMemberId = planningId,
+                                workerMemberIds = workerIds.toList(),
+                                objective = objective,
+                                acceptanceCriteria = criteriaText,
+                                assignmentMode = mode,
+                                priority = priority,
+                                workspaceRef = workspaceRef
+                            )
+                        }
+                        saving = false
+                        result.onSuccess(onCreated).onFailure {
+                            error = it.message ?: "Could not save the project run."
+                            onError(error ?: "Could not save the project run.")
+                        }
+                    }
+                }
+            ) { Text(if (saving) "Saving…" else "Save project run") }
+        },
+        dismissButton = {
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
