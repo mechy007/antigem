@@ -62,9 +62,78 @@ object WorkspaceCollaboration {
             get() = phase in setOf("independent_analysis", "peer_review", "arbitration")
     }
 
+    private const val SCHEMA_VERSION = 1
+    private val snapshotJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
+    private val persistenceMutex = Mutex()
     private val _state = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = _state.asStateFlow()
+    private var atomicFile: AtomicFile? = null
+    private var baseFile: File? = null
+    private var persistenceLoaded = false
+    private var persistenceBlocked = false
+
+    @Serializable
+    private data class DiskSnapshot(val schemaVersion: Int, val snapshot: Snapshot)
+
+    /** Restore the last collaboration result from app-private storage; never overwrite unreadable/future data. */
+    suspend fun initialize(context: Context) = withContext(Dispatchers.IO) {
+        persistenceMutex.withLock {
+            if (persistenceLoaded) return@withLock
+            val directory = File(context.applicationContext.filesDir, "workspace")
+            if (!directory.exists() && !directory.mkdirs() && !directory.isDirectory) {
+                throw IOException("Could not create workspace storage.")
+            }
+            val file = File(directory, "latest-collaboration.json")
+            baseFile = file
+            atomicFile = AtomicFile(file)
+            if (file.exists() || File(file.path + ".bak").exists()) {
+                try {
+                    val snapshot = atomicFile!!.openRead().bufferedReader(StandardCharsets.UTF_8).use {
+                        snapshotJson.decodeFromString<DiskSnapshot>(it.readText())
+                    }
+                    require(snapshot.schemaVersion == SCHEMA_VERSION) {
+                        "Unsupported collaboration snapshot schema: ${snapshot.schemaVersion}"
+                    }
+                    _state.value = snapshot.snapshot
+                } catch (error: Exception) {
+                    persistenceBlocked = true
+                    _state.value = _state.value.copy(
+                        persistenceWarning = "The saved collaboration history could not be read and was preserved. New results will remain available only during this session."
+                    )
+                    Log.w(TAG, "Could not restore collaboration snapshot; preserving the file", error)
+                }
+            }
+            persistenceLoaded = true
+        }
+    }
+
+    private suspend fun persistSnapshot() = withContext(Dispatchers.IO) {
+        persistenceMutex.withLock {
+            if (!persistenceLoaded || persistenceBlocked) return@withLock
+            val target = atomicFile ?: return@withLock
+            val file = baseFile ?: return@withLock
+            val bytes = snapshotJson.encodeToString(
+                DiskSnapshot(SCHEMA_VERSION, _state.value.copy(persistenceWarning = null))
+            ).toByteArray(StandardCharsets.UTF_8)
+            val stream = target.startWrite()
+            try {
+                stream.write(bytes)
+                stream.fd.sync()
+                target.finishWrite(stream)
+                if (!file.readBytes().contentEquals(bytes)) {
+                    throw IOException("The collaboration snapshot was not committed.")
+                }
+            } catch (error: Exception) {
+                runCatching { target.failWrite(stream) }
+                persistenceBlocked = true
+                _state.value = _state.value.copy(
+                    persistenceWarning = "Collaboration results could not be saved: ${error.message ?: "storage error"}."
+                )
+                Log.w(TAG, "Could not commit collaboration snapshot", error)
+            }
+        }
+    }
 
     /**
      * Runs one independent-analysis → peer-review → arbitration cycle.
