@@ -518,6 +518,38 @@ object TeamCore {
         if (!attached) return null
         val s = db.sessionByNative(nativeId) ?: return null
         val m = member(s.memberId) ?: return null
+        val role = s.readOnlyRole
+        if (role != null) {
+            // Never fall back to the normal member setup for a persisted planner/reviewer chat.
+            if (role !in setOf("planning", "review")) return null
+            val snapshot = when (role) {
+                "planning" -> db.projectRuns().firstOrNull { it.planningSessionId == s.id }?.planningModel
+                "review" -> s.taskId?.let { db.task(it) }?.projectRunId?.let { db.projectRun(it) }
+                    ?.workers?.firstOrNull { it.memberId == s.memberId }
+                else -> null
+            }
+            val agent = snapshot?.agentId?.let { id -> runCatching { AgentKind.valueOf(id) }.getOrNull() }
+                ?: s.agent
+            if (!ai.antigem.data.teams.project.PlanningProviderPolicy.supports(agent)) return null
+            val model = snapshot?.modelId?.takeIf { it.isNotBlank() }
+                ?: if (role == "review") m.workChoice.model else m.talk.model
+            val effort = snapshot?.effort ?: if (role == "review") m.workChoice.effort else m.talk.effort
+            val readOnlyMember = m.copy(
+                agent = agent.name,
+                talk = ModelChoice(model, effort),
+                work = ModelChoice(model, effort),
+                backupModels = emptyList(),
+                access = Access.READ
+            )
+            // This is only a chat-screen setup callback, not an execution health decision. Preserve the exact
+            // persisted model and fail closed on unsupported providers without attaching worker MCP tools.
+            val readOnlyHealth = MemberHealth.Status(ok = true, model = model, effort = effort)
+            return if (role == "review") {
+                reviewSetupFor(readOnlyMember, s.id, readOnlyHealth)
+            } else {
+                planningSetupFor(readOnlyMember, s.id, readOnlyHealth)
+            }
+        }
         return setupFor(m, s.id, MemberHealth.check(vm, m))
     }
 
