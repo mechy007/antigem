@@ -7,7 +7,7 @@ import ai.antigem.data.teams.Place
 import ai.antigem.data.teams.TaskStatus
 import ai.antigem.data.teams.TeamSession
 import ai.antigem.data.teams.TeamCore
-import ai.antigem.data.teams.health.MemberHealth
+import ai.antigem.data.teams.TeamTurns
 import ai.antigem.data.teams.run.TurnRunner
 import ai.antigem.data.teams.tasks.TaskEngine
 import ai.antigem.domain.model.AgentKind
@@ -61,7 +61,7 @@ object ProjectRunCoordinator {
                     backupModels = emptyList(),
                     access = Access.READ
                 )
-                val health = MemberHealth.check(TeamCore.vm, boss)
+                val health = TeamTurns.healthy(boss)
                 check(health.ok) { "Planning Model unavailable: ${health.reason}" }
                 check(health.model.isBlank() || health.model == snapshot.modelId) {
                     "The captured Planning Model '${snapshot.modelId}' is unavailable; the provider offered '${health.model}'. No substitution was made."
@@ -351,7 +351,7 @@ object ProjectRunCoordinator {
         runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
     }
 
-    private fun workerCandidates(run: ProjectRun): List<WorkerCandidate> = run.workers.map { snapshot ->
+    private suspend fun workerCandidates(run: ProjectRun): List<WorkerCandidate> = run.workers.map { snapshot ->
         val current = TeamCore.member(snapshot.memberId)
             ?: return@map WorkerCandidate(memberId = snapshot.memberId, healthy = false, available = false)
         val agent = runCatching { AgentKind.valueOf(snapshot.agentId) }.getOrNull()
@@ -361,7 +361,7 @@ object ProjectRunCoordinator {
             work = ModelChoice(snapshot.modelId, snapshot.effort),
             backupModels = emptyList()
         )
-        val health = MemberHealth.check(TeamCore.vm, worker, work = true)
+        val health = TeamTurns.healthy(worker, work = true)
         val modelMatches = health.model.isBlank() || health.model == snapshot.modelId
         val effortMatches = health.effort == snapshot.effort
         val previousTasks = TeamCore.db.tasks().filter { it.owner == snapshot.memberId }
@@ -383,7 +383,7 @@ object ProjectRunCoordinator {
             // Busy members are queued by the existing Scheduler; a held lock is not a lack of capability.
             available = true,
             paused = TeamCore.isPaused(current),
-            quotaAvailable = true, // user-originated project work follows the existing user-work budget exemption
+            quotaAvailable = true, // provider availability/quota failures are surfaced through MemberHealth's blocked status; user work is daily-budget exempt
             permissionAllowed = Access.rank(current.access) >= Access.rank(Access.EDIT),
             workload = workload,
             speedScore = speed,
