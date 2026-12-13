@@ -81,7 +81,7 @@ data class ProjectPlanTask(
     val customCategoryName: String? = null,
     val dependencies: List<String> = emptyList(),
     val requiredCapabilities: List<String> = emptyList(),
-    val requiresReview: Boolean = true,
+    val requiresReview: Boolean = false,
     /** Set only by the user in the plan-review UI; never trusted from model output. */
     val selectedWorkerId: String? = null,
     /** User-authorized fallback for a selected/locked worker only. */
