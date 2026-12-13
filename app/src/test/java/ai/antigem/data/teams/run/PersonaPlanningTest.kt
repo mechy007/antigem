@@ -55,6 +55,6 @@ class PersonaPlanningTest {
     }
 
     private companion object {
-        const val PlanningMarker = "## Planning Model read-only capabilities"
+        const val PlanningMarker = "## Read-only capabilities"
     }
 }
