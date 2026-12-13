@@ -384,7 +384,9 @@ object TaskEngine {
         val run = t.projectRunId?.let { c.db.projectRun(it) }
         if (t.projectRunId != null) {
             if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
+            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting assignment changes in its current state.")
             if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
+            if (m.id == t.owner) error("The task is already assigned to this worker.")
             if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
                 error("The new owner must be one of this project's configured Working Models.")
             }
