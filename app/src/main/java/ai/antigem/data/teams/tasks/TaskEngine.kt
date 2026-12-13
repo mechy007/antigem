@@ -340,20 +340,23 @@ object TaskEngine {
         if (current.settled) return
         val normalized = text.trim().trimStart('*', '#', ' ')
         val pass = Regex("^PASS(?:\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
-        ai.antigem.data.teams.growth.Growth.onReview(current, reviewer, pass, text)
         when {
             pass -> {
                 if (!update(current.copy(status = TaskStatus.DONE, note = "reviewed by ${nameOf(reviewer)}: pass", doneAt = now()), expectedStatus = TaskStatus.REVIEW)) return
+                ai.antigem.data.teams.growth.Growth.onReview(current, reviewer, true, text)
                 settle(c.db.task(current.id)!!)
             }
             current.rework >= MAX_REWORK -> {
-                escalateForReviewDecision(
+                if (escalateForReviewDecision(
                     current,
                     "The reviewer still found issues after $MAX_REWORK repair attempts. The task has NOT been marked complete. Review the findings and decide whether to reassign or accept the remaining issues.\\n\\n${text.take(1_200)}"
-                )
+                )) {
+                    ai.antigem.data.teams.growth.Growth.onReview(current, reviewer, false, text)
+                }
             }
             else -> {
                 if (!update(current.copy(status = TaskStatus.DOING, rework = current.rework + 1, note = "review by ${nameOf(reviewer)} found issues"), expectedStatus = TaskStatus.REVIEW)) return
+                ai.antigem.data.teams.growth.Growth.onReview(current, reviewer, false, text)
                 c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = current.owner, kind = "task", taskId = current.id, from = reviewer,
                     text = "${nameOf(reviewer)} reviewed your work and found issues. Fix them, then finish again:\\n$text", priority = 3, rootId = current.rootId))
                 Scheduler.kick()
