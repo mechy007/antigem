@@ -3,6 +3,7 @@ package ai.antigem.data.teams.tasks
 import ai.antigem.data.remote.PromptExpansion
 import ai.antigem.data.teams.Letter
 import ai.antigem.data.teams.Member
+import ai.antigem.data.teams.ModelChoice
 import ai.antigem.data.teams.Place
 import ai.antigem.data.teams.TaskStatus
 import ai.antigem.data.teams.TeamCore
@@ -14,6 +15,7 @@ import ai.antigem.data.teams.run.TurnNotes
 import ai.antigem.data.teams.run.TurnRunner
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.MessageRole
+import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.ToolType
 import java.util.UUID
 
@@ -30,27 +32,80 @@ object TaskTurns {
         if (letters.any { it.kind == "review" } && t.reviewer == m.id) reviewTurn(m, t) else ownerTurn(m, t, letters)
     }
 
-    private suspend fun sessionFor(m: Member, t: TeamTask, work: Boolean): Pair<TeamSession, ai.antigem.data.teams.engine.EngineSession>? {
-        val h = TeamTurns.healthy(m)
-        if (!h.ok) return null
+    private data class TaskSessionContext(
+        val row: TeamSession,
+        val session: ai.antigem.data.teams.engine.EngineSession,
+        val member: Member,
+        val setup: ai.antigem.data.teams.engine.EngineRunner.Setup
+    )
+
+    /**
+     * Project tasks always use the provider/model captured in the run snapshot. There is no backup-model fallback:
+     * if that exact identity is unavailable, the task is escalated instead of silently running on another model.
+     */
+    private suspend fun sessionFor(m: Member, t: TeamTask, work: Boolean): Result<TaskSessionContext> {
+        val snapshot = t.projectRunId?.let { runId ->
+            val run = c.db.projectRun(runId)
+                ?: return Result.failure(IllegalStateException("Project run $runId is missing; its worker identity cannot be verified."))
+            if (run.status !in ai.antigem.data.teams.project.ProjectRunStatus.ACCEPTS_TASKS) {
+                return Result.failure(IllegalStateException("Project run is not accepting worker tasks in its current state."))
+            }
+            run.workers.singleOrNull { it.memberId == m.id }
+                ?: return Result.failure(IllegalStateException("This member is not present in the project's captured worker roster."))
+        }
+        val sessionMember = if (snapshot == null) {
+            m
+        } else {
+            val agent = runCatching { AgentKind.valueOf(snapshot.agentId) }.getOrNull()
+                ?: return Result.failure(IllegalStateException("Captured provider '${snapshot.agentId}' is not supported."))
+            if (agent == AgentKind.LOCAL || snapshot.modelId.isBlank()) {
+                return Result.failure(IllegalStateException("The project's captured provider/model identity is incomplete or unsupported."))
+            }
+            m.copy(agent = agent.name, work = ModelChoice(snapshot.modelId, snapshot.effort), backupModels = emptyList())
+        }
+        val useWorkModel = snapshot != null || work
+        val h = TeamTurns.healthy(sessionMember, work = useWorkModel)
+        if (!h.ok) return Result.failure(IllegalStateException(h.reason.ifBlank { "The selected provider is unavailable." }))
+        if (snapshot != null) {
+            if (h.model.isNotBlank() && h.model != snapshot.modelId) {
+                return Result.failure(IllegalStateException("The captured model '${snapshot.modelId}' is unavailable; the provider offered '${h.model}' instead. No substitution was made."))
+            }
+            if (h.effort != snapshot.effort) {
+                return Result.failure(IllegalStateException("The captured thinking level '${snapshot.effort}' is no longer available for '${snapshot.modelId}'. No substitution was made."))
+            }
+        }
         val existing = c.db.sessions(m.id).firstOrNull { it.taskId == t.id && it.place == Place.TASK && !it.archived }
+        if (existing != null && existing.agent != sessionMember.agentKind) {
+            return Result.failure(IllegalStateException("The existing task session belongs to a different provider than the project's captured provider."))
+        }
         val sid = existing?.id ?: ("s_" + UUID.randomUUID().toString().replace("-", "").take(12))
-        val setup = c.setupFor(m, sid, h, work = work).let { s -> if (t.team != null) s else s }
+        val setup = c.setupFor(
+            sessionMember, sid, h, work = useWorkModel,
+            modelOverride = snapshot?.modelId, effortOverride = snapshot?.effort
+        )
         val folder = c.teams.value.firstOrNull { it.id == t.team }?.folder
         val setup2 = if (setup.folder == null && folder != null) setup.copy(folder = folder) else setup
-        return if (existing == null) {
-            val s = c.engine.start(m.agentKind, setup2, allowGlobal = c.globalAllowed(m.agentKind))
-            val row = TeamSession(id = sid, memberId = m.id, agent = m.agentKind, nativeChatId = s.nativeId, place = Place.TASK, taskId = t.id,
-                title = "◆ ${m.name} · #${t.num}", setupHash = if (c.engine.personaInMessage(m.agentKind)) "" else setup2.key,
-                lastLifeSeq = c.db.lastLifeSeq(m.id))
-            c.db.putSession(row)
-            c.refreshHidden()
-            c.live[sid] = s
-            row to s
-        } else {
-            val s = c.live[sid] ?: c.engine.attach(m.agentKind, existing.nativeChatId, setup2)
-            c.live[sid] = s
-            existing to s
+        return try {
+            val session = if (existing == null) {
+                c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
+            } else {
+                c.live[sid] ?: c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+            }
+            val row = existing ?: TeamSession(
+                id = sid, memberId = m.id, agent = sessionMember.agentKind, nativeChatId = session.nativeId,
+                place = Place.TASK, taskId = t.id, title = "◆ ${m.name} · #${t.num}",
+                setupHash = if (c.engine.personaInMessage(sessionMember.agentKind)) "" else setup2.key,
+                lastLifeSeq = c.db.lastLifeSeq(m.id)
+            ).also {
+                c.db.putSession(it)
+                c.refreshHidden()
+            }
+            c.live[sid] = session
+            Result.success(TaskSessionContext(row, session, sessionMember, setup2))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
@@ -61,19 +116,25 @@ object TaskTurns {
             TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
             return
         }
-        val pair = sessionFor(m, t, work = true) ?: run {
-            TaskEngine.update(t.copy(note = "${m.name} can't work right now"))
+        val context = sessionFor(m, t, work = true).getOrElse { failure ->
+            val reason = failure.message ?: "The worker session could not be opened."
+            if (t.projectRunId != null) {
+                TaskEngine.ask(t, "The project's captured Working Model could not be started: $reason", blocked = true)
+            } else {
+                TaskEngine.update(t.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
+            }
             return
         }
-        val (row, session) = pair
+        val row = context.row
+        val session = context.session
         t = t.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = t.attempts + 1, startedAt = t.startedAt ?: System.currentTimeMillis(),
             note = "${m.name} is working on it")
         TaskEngine.update(t)
         val first = t.attempts == 1
         val notes = buildString {
-            if ((c.engine.personaInMessage(m.agentKind) && row.setupHash.isBlank()) || row.setupHash.isBlank()) {
+            if (row.setupHash.isBlank()) {
                 appendLine("Your identity and rules (keep them for this whole chat):")
-                appendLine(c.setupFor(m, row.id, TeamTurns.healthy(m), work = true).persona)
+                appendLine(context.setup.persona)
                 appendLine()
             }
             if (first) appendLine(briefCard(t)) else appendLine("Task #${t.num} \"${t.title}\" continues.")
@@ -105,10 +166,10 @@ object TaskTurns {
             m.id,
             userWork = c.db.task(t.rootId)?.requester == "user",
             usage = out.usage,
-            providerId = m.agentKind.name
+            providerId = context.member.agentKind.name
         )
         val evidence = evidenceOf(msgs)
-        c.db.putSession(row.copy(setupHash = c.setupFor(m, row.id, TeamTurns.healthy(m), work = true).key, lastTurnAt = out.endedAt,
+        c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
             lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
         t = c.db.task(t.id) ?: return
         if (evidence.isNotBlank()) t = t.copy(evidence = evidence)
@@ -135,14 +196,16 @@ object TaskTurns {
 
     private suspend fun reviewTurn(m: Member, t: TeamTask) {
         if (t.status != TaskStatus.REVIEW) return
-        val (row, session) = sessionFor(m, t, work = false) ?: run {
-            TaskEngine.reviewUnavailable(t, m.id, "reviewer session could not be opened")
+        val context = sessionFor(m, t, work = false).getOrElse { failure ->
+            TaskEngine.reviewUnavailable(t, m.id, failure.message ?: "reviewer session could not be opened")
             return
         }
+        val row = context.row
+        val session = context.session
         val notes = buildString {
             if (row.setupHash.isBlank()) {
                 appendLine("Your identity and rules (keep them for this whole chat):")
-                appendLine(c.setupFor(m, row.id, TeamTurns.healthy(m)).persona)
+                appendLine(context.setup.persona)
                 appendLine()
             }
             appendLine("Review task #${t.num} \"${t.title}\", done by ${TaskEngine.nameOf(t.owner)} for ${TaskEngine.nameOf(t.requester)}.")
@@ -178,12 +241,12 @@ object TaskTurns {
             c.turnState[row.id] = System.currentTimeMillis()
             c.setWorking(m.id, null)
         }
-        c.db.putSession(row.copy(setupHash = c.setupFor(m, row.id, TeamTurns.healthy(m)).key, lastTurnAt = out.endedAt, lastLifeSeq = c.db.lastLifeSeq(m.id)))
+        c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt, lastLifeSeq = c.db.lastLifeSeq(m.id)))
         c.countTurn(
             m.id,
             userWork = c.db.task(t.rootId)?.requester == "user",
             usage = out.usage,
-            providerId = m.agentKind.name
+            providerId = context.member.agentKind.name
         )
         val verdict = out.text.removePrefix("[${m.name}]").trim()
         c.db.addLife(m.id, "review of #${t.num}", "you answered: \"${verdict.take(200)}\"", sessionId = row.id)
