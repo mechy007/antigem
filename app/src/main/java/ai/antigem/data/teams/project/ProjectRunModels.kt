@@ -222,6 +222,9 @@ object ProjectRunPolicy {
             if (plan.tasks.any { it.assignedWorkerId != null && (it.assignmentSource.isNullOrBlank() || it.assignmentReason.isNullOrBlank()) }) {
                 return "Every routed plan task must retain its assignment source and reason."
             }
+            if (plan.tasks.any { it.assignedWorkerId == null && (it.assignmentSource != null || it.assignmentReason != null || it.taskId != null) }) {
+                return "A plan task cannot carry materialization metadata before the coordinator has assigned a worker."
+            }
             if (plan.tasks.any { it.taskId != null && it.taskId != ProjectPlanPolicy.stableTaskId(run.id, it.id) }) {
                 return "A materialized plan task must retain its app-generated stable task ID."
             }
@@ -239,6 +242,11 @@ object ProjectRunPolicy {
             }
         }
         if (run.planAcceptedAt != null && run.plan == null) return "An approved project run must retain its validated plan."
+        if (run.status == ProjectRunStatus.COMPLETED &&
+            (run.planAcceptedAt == null || run.finalAcceptanceSummary.isNullOrBlank())
+        ) {
+            return "A project run can be completed only after the Planning Model records a final PASS decision."
+        }
         return null
     }
 
