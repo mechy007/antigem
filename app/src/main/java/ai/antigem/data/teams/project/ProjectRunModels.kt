@@ -66,7 +66,7 @@ data class ProjectModelSnapshot(
     val modelId: String = "",
     val effort: String = "",
     /** Work categories this captured worker is declared able to handle. */
-    val capabilities: List<String> = TaskCategory.BUILT_IN.sorted()
+    val capabilities: List<String> = TaskCategory.BUILT_IN.sorted() + "custom:*"
 )
 
 /** A bounded task proposed by the Planning Model. User assignment and task IDs are app-owned fields. */
@@ -312,7 +312,9 @@ object ProjectRunPolicy {
                 !candidate.paused &&
                 candidate.quotaAvailable &&
                 candidate.permissionAllowed &&
-                candidate.capabilities.containsAll(requiredCapabilities) &&
+                requiredCapabilities.all { required ->
+                    required in candidate.capabilities || (required.startsWith("custom:") && "custom:*" in candidate.capabilities)
+                } &&
                 candidate.executionTargets.containsAll(request.requiredTargets)
         }
         val eligibleIds = eligible.map { it.memberId }.toSet()
