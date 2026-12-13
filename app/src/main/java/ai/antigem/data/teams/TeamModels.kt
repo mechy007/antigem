@@ -331,7 +331,18 @@ data class TeamTask(
     val createdAt: Long = System.currentTimeMillis(),
     val startedAt: Long? = null,
     val doneAt: Long? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Project-run and routing metadata; null on legacy/non-project tasks. */
+    val projectRunId: String? = null,
+    val primaryCategory: String? = null,
+    val secondaryCategories: List<String> = emptyList(),
+    val customCategoryName: String? = null,
+    val assignmentMode: String? = null,
+    val assignmentLocked: Boolean = false,
+    val fallbackAllowed: Boolean = false,
+    val assignmentSource: String? = null,
+    val assignmentReason: String? = null,
+    val assignmentUpdatedAt: Long? = null
 ) {
     val settled: Boolean get() = status in TaskStatus.SETTLED
 }
