@@ -137,7 +137,6 @@ object WorkspaceCollaboration {
         persistenceMutex.withLock {
             if (!persistenceLoaded || persistenceBlocked) return@withLock
             val target = atomicFile ?: return@withLock
-            val file = baseFile ?: return@withLock
             val bytes = snapshotJson.encodeToString(
                 DiskSnapshot(SCHEMA_VERSION, _state.value.copy(persistenceWarning = null))
             ).toByteArray(StandardCharsets.UTF_8)
@@ -163,9 +162,8 @@ object WorkspaceCollaboration {
             } catch (error: Exception) {
                 runCatching { target.failWrite(stream) }
                 persistenceBlocked = true
-                _state.value = _state.value.copy(
-                    persistenceWarning = L.workspace.main.collaborationSaveFailed(error.message ?: L.workspace.main.storageError)
-                )
+                persistenceWarning = L.workspace.main.collaborationSaveFailed(error.message ?: L.workspace.main.storageError)
+                _state.value = _state.value.copy(persistenceWarning = persistenceWarning)
                 Log.w(TAG, "Could not commit collaboration snapshot", error)
             }
         }
