@@ -11583,7 +11583,21 @@
     "workspace.main.couldNotDeleteNote": "Could not delete note: {reason}",
     "workspace.main.couldNotSaveCanvas": "Could not save canvas position: {reason}",
     "workspace.main.storageError": "storage error",
-    "workspace.main.readOnlyConversation": "This conversation is read-only. Open a writable chat to send a task."
+    "workspace.main.readOnlyConversation": "This conversation is read-only. Open a writable chat to send a task.",
+    "workspace.main.dragCanvasHelp": "Drag card headers · swipe sideways",
+    "workspace.main.manage": "Manage",
+    "workspace.main.taskTitle": "Task title",
+    "workspace.main.taskBrief": "Task brief",
+    "workspace.main.completionConditionsOptional": "Completion conditions (optional)",
+    "workspace.main.savedNotes": "{count} saved notes",
+    "workspace.main.chatWorkspace": "Chat workspace",
+    "workspace.main.aiTeam": "AI team",
+    "workspace.main.untitledConversation": "Untitled conversation",
+    "workspace.main.open": "Open",
+    "workspace.main.taskFailed": "The task could not be created.",
+    "workspace.main.noAgentChatReady": "No agent chat is ready. Open Chat and select an available agent first.",
+    "workspace.main.readOnlyPrompt": "This conversation is read-only. Open a writable chat to send a task.",
+    "workspace.main.taskResult": "Task"
   },
   "notes": {
     "settings.language.aiOff": "Segmented button: the agent picks its reply language",
