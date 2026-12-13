@@ -208,6 +208,12 @@ object ProjectRunPolicy {
             if (plan.tasks.any { it.assignedWorkerId != null && it.assignedWorkerId !in run.workerMemberIds }) {
                 return "An assigned plan task points outside the project's immutable worker roster."
             }
+            if (plan.tasks.any { it.selectedWorkerId != null && it.selectedWorkerId !in run.workerMemberIds }) {
+                return "A user-selected plan worker points outside the project's immutable worker roster."
+            }
+            if (plan.tasks.any { it.fallbackAllowed && (it.selectedWorkerId == null || run.assignmentMode == AssignmentMode.AUTOMATIC) }) {
+                return "Fallback permission requires an explicitly selected Manual or Hybrid worker."
+            }
         }
         if (run.planAcceptedAt != null && run.plan == null) return "An approved project run must retain its validated plan."
         return null
