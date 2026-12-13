@@ -512,7 +512,7 @@ object TaskEngine {
             fallbackAllowed = if (projectAssignment) false else t.fallbackAllowed,
             assignmentSource = if (projectAssignment) "user_locked" else t.assignmentSource,
             assignmentReason = if (projectAssignment) "The user explicitly changed the task owner." else t.assignmentReason,
-            assignmentUpdatedAt = if (projectAssignment) now() else t.assignmentUpdatedAt
+            assignmentUpdatedAt = now()
         ))
         if (projectAssignment) {
             c.db.addActivity(
