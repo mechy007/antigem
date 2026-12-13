@@ -69,7 +69,14 @@ class ProjectPlanPolicyTest {
     }
 
     @Test fun anApprovedPlanCannotBeEdited() {
-        val acceptedPlan = plan(task("one"))
+        val acceptedPlan = plan(
+            task("one").copy(
+                assignedWorkerId = "worker-a",
+                assignmentSource = "automatic",
+                assignmentReason = "Selected from the eligible project roster.",
+                taskId = ProjectPlanPolicy.stableTaskId("run-accepted", "one")
+            )
+        )
         val existing = ProjectRun(
             id = "run-accepted",
             objective = "Build feature",
@@ -102,6 +109,28 @@ class ProjectPlanPolicyTest {
             plan = invalidPlan
         )
         assertTrue(ProjectRunPolicy.validateRun(run)!!.contains("outside the project's immutable worker roster"))
+    }
+
+    @Test fun acceptedPlanRequiresAppGeneratedTaskIdsAndRecordedAssignments() {
+        val incomplete = ProjectRun(
+            id = "run-incomplete",
+            objective = "Build feature",
+            planningModel = ProjectModelSnapshot("boss", "CLAUDE", "claude-model"),
+            workers = listOf(
+                ProjectModelSnapshot("worker-a", "CODEX", "codex-model"),
+                ProjectModelSnapshot("worker-b", "DSH", "dsh-model")
+            ),
+            status = ProjectRunStatus.RUNNING,
+            plan = plan(task("one").copy(assignedWorkerId = "worker-a")),
+            planAcceptedAt = 10L
+        )
+        assertTrue(ProjectRunPolicy.validateRun(incomplete)!!.contains("complete app-generated task and routing snapshot"))
+    }
+
+    @Test fun stableTaskIdsAreDeterministicAndRunScoped() {
+        val first = ProjectPlanPolicy.stableTaskId("run-a", "task-1")
+        assertEquals(first, ProjectPlanPolicy.stableTaskId("run-a", "task-1"))
+        assertTrue(first != ProjectPlanPolicy.stableTaskId("run-b", "task-1"))
     }
 
     @Test fun generalistWorkerCanTakeADeclaredCustomCategory() {
