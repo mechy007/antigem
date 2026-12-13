@@ -6,6 +6,10 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import ai.antigem.data.teams.TeamSession
+import ai.antigem.data.teams.TeamJson
+import ai.antigem.data.teams.project.ProjectRun
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import ai.antigem.domain.model.AgentKind
 import java.io.File
 
@@ -81,6 +85,22 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             db.execSQL("ALTER TABLE usage ADD COLUMN apiCalls INTEGER NOT NULL DEFAULT 0")
             db.execSQL("CREATE INDEX usage_at ON usage(at)")
             db.execSQL("CREATE INDEX usage_provider_model ON usage(providerId, modelId, at)")
+        }
+        // v8: project-run snapshots and task assignment/category provenance. Existing tasks remain non-project tasks.
+        if (oldVersion < 8) {
+            db.execSQL("ALTER TABLE tasks ADD COLUMN projectRunId TEXT")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN primaryCategory TEXT")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN secondaryCategories TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN customCategoryName TEXT")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN assignmentMode TEXT")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN assignmentLocked INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN fallbackAllowed INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN assignmentSource TEXT")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN assignmentReason TEXT")
+            db.execSQL("ALTER TABLE tasks ADD COLUMN assignmentUpdatedAt INTEGER")
+            db.execSQL("CREATE INDEX tasks_project_run ON tasks(projectRunId, updatedAt)")
+            db.execSQL("CREATE TABLE project_runs (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, status TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX project_runs_status ON project_runs(status, updatedAt)")
         }
     }
 
@@ -215,6 +235,42 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         writableDatabase.update("lines", ContentValues().apply { put("text", text); level?.let { put("level", it) } }, "seq = ?", arrayOf(seq.toString()))
     }
 
+    // ------------------------------------------------------------------ project runs
+
+    /** Store a validated, immutable-roster project-run snapshot. */
+    fun putProjectRun(run: ProjectRun) {
+        ai.antigem.data.teams.project.ProjectRunPolicy.validateRun(run)?.let { error(it) }
+        projectRun(run.id)?.let { existing ->
+            ai.antigem.data.teams.project.ProjectRunPolicy.validateUpdate(existing, run)?.let { error(it) }
+        }
+        val snapshot = TeamJson.encodeToString(ProjectRun.serializer(), run)
+        writableDatabase.insertWithOnConflict("project_runs", null, ContentValues().apply {
+            put("id", run.id)
+            put("snapshot", snapshot)
+            put("status", run.status)
+            put("updatedAt", run.updatedAt)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** A corrupt/future snapshot is preserved in SQLite but not returned as a usable run. */
+    fun projectRun(id: String): ProjectRun? =
+        readableDatabase.query("project_runs", arrayOf("snapshot"), "id = ?", arrayOf(id), null, null, null).use { c ->
+            if (!c.moveToNext()) null else runCatching {
+                TeamJson.decodeFromString<ProjectRun>(c.getString(0))
+            }.getOrNull()?.takeIf { it.id == id }
+        }
+
+    fun projectRuns(): List<ProjectRun> =
+        readableDatabase.query("project_runs", arrayOf("id", "snapshot"), null, null, null, null, "updatedAt DESC").use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    val run = runCatching { TeamJson.decodeFromString<ProjectRun>(c.getString(1)) }.getOrNull()
+                    if (run != null && run.id == id) add(run)
+                }
+            }
+        }
+
     // ------------------------------------------------------------------ tasks (docs/teams/04-tasks.md)
 
     fun putTask(t: ai.antigem.data.teams.TeamTask) {
@@ -228,6 +284,13 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             put("qa", t.qa); put("routineId", t.routineId)
             put("createdAt", t.createdAt); t.startedAt?.let { put("startedAt", it) }; t.doneAt?.let { put("doneAt", it) }
             put("updatedAt", t.updatedAt)
+            put("projectRunId", t.projectRunId); put("primaryCategory", t.primaryCategory)
+            put("secondaryCategories", t.secondaryCategories.joinToString(","))
+            put("customCategoryName", t.customCategoryName); put("assignmentMode", t.assignmentMode)
+            put("assignmentLocked", if (t.assignmentLocked) 1 else 0)
+            put("fallbackAllowed", if (t.fallbackAllowed) 1 else 0)
+            put("assignmentSource", t.assignmentSource); put("assignmentReason", t.assignmentReason)
+            t.assignmentUpdatedAt?.let { put("assignmentUpdatedAt", it) } ?: putNull("assignmentUpdatedAt")
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -254,7 +317,13 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         question = c.strOrNull("question"), sessionId = c.strOrNull("sessionId"), attempts = c.int("attempts"), rework = c.int("rework"),
         userWords = c.strOrNull("userWords"), qa = c.strOrNull("qa") ?: "", routineId = c.strOrNull("routineId"), createdAt = c.long("createdAt"),
         startedAt = c.getColumnIndexOrThrow("startedAt").let { i -> if (c.isNull(i)) null else c.getLong(i) },
-        doneAt = c.getColumnIndexOrThrow("doneAt").let { i -> if (c.isNull(i)) null else c.getLong(i) }, updatedAt = c.long("updatedAt")
+        doneAt = c.getColumnIndexOrThrow("doneAt").let { i -> if (c.isNull(i)) null else c.getLong(i) }, updatedAt = c.long("updatedAt"),
+        projectRunId = c.strOrNull("projectRunId"), primaryCategory = c.strOrNull("primaryCategory"),
+        secondaryCategories = (c.strOrNull("secondaryCategories") ?: "").split(',').filter { it.isNotBlank() },
+        customCategoryName = c.strOrNull("customCategoryName"), assignmentMode = c.strOrNull("assignmentMode"),
+        assignmentLocked = c.int("assignmentLocked") == 1, fallbackAllowed = c.int("fallbackAllowed") == 1,
+        assignmentSource = c.strOrNull("assignmentSource"), assignmentReason = c.strOrNull("assignmentReason"),
+        assignmentUpdatedAt = c.getColumnIndexOrThrow("assignmentUpdatedAt").let { i -> if (c.isNull(i)) null else c.getLong(i) }
     )
 
     // ------------------------------------------------------------------ needs you, allow rules, usage (Phase 4)
@@ -538,7 +607,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     private fun Cursor.long(col: String): Long = getLong(getColumnIndexOrThrow(col))
 
     companion object {
-        const val VERSION = 7
+        const val VERSION = 8
 
         val SCHEMA_V1 = listOf(
             """CREATE TABLE chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, memberIds TEXT NOT NULL, hostId TEXT,

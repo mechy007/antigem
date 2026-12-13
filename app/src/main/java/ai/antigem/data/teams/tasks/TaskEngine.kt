@@ -6,6 +6,9 @@ import ai.antigem.data.teams.Place
 import ai.antigem.data.teams.TaskStatus
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.TeamTask
+import ai.antigem.data.teams.project.AssignmentMode
+import ai.antigem.data.teams.project.ProjectRunPolicy
+import ai.antigem.data.teams.project.ProjectRunStatus
 import ai.antigem.data.teams.mail.Scheduler
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -40,7 +43,17 @@ object TaskEngine {
         val cardChat: String? = null,
         val userWords: String? = null,
         /** A run of this routine (docs/teams/04-tasks.md § Recurring). */
-        val routineId: String? = null
+        val routineId: String? = null,
+        /** Project-run and category metadata; existing task callers remain source-compatible. */
+        val projectRunId: String? = null,
+        val primaryCategory: String? = null,
+        val secondaryCategories: List<String> = emptyList(),
+        val customCategoryName: String? = null,
+        val assignmentMode: String? = null,
+        val assignmentLocked: Boolean = false,
+        val fallbackAllowed: Boolean = false,
+        val assignmentSource: String? = null,
+        val assignmentReason: String? = null
     )
 
     // ------------------------------------------------------------------ guards (pure, unit-tested)
@@ -70,12 +83,62 @@ object TaskEngine {
         val ownerM = team?.lead?.let { c.member(it) } ?: c.member(n.to.removePrefix("@"))
             ?: error("Nobody and no team is called \"${n.to}\". Colleagues: ${members.joinToString { it.name }}.")
         val parent = n.parent?.let { c.db.task(it) }
+        if (parent?.projectRunId != null && n.projectRunId != null && parent.projectRunId != n.projectRunId) {
+            error("A child task cannot switch to a different project run.")
+        }
+        val effectiveProjectRunId = n.projectRunId ?: parent?.projectRunId
+        val projectRun = effectiveProjectRunId?.let { c.db.projectRun(it) }
+        if (effectiveProjectRunId != null) {
+            val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
+            ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
+            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting new tasks in its current state.")
+            if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
+            if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
+        }
+        val inheritsPrimaryCategory = n.primaryCategory == null || n.primaryCategory == parent?.primaryCategory
+        val effectivePrimaryCategory = n.primaryCategory ?: parent?.primaryCategory
+        val effectiveSecondaryCategories = when {
+            n.secondaryCategories.isNotEmpty() -> n.secondaryCategories
+            inheritsPrimaryCategory -> parent?.secondaryCategories.orEmpty()
+            else -> emptyList()
+        }
+        val effectiveCustomCategoryName = when {
+            n.customCategoryName != null -> n.customCategoryName
+            inheritsPrimaryCategory -> parent?.customCategoryName
+            else -> null
+        }
+        if (effectiveProjectRunId != null && effectivePrimaryCategory == null) {
+            error("A project task must have a primary task category.")
+        }
+        ProjectRunPolicy.validateCategories(effectivePrimaryCategory, effectiveSecondaryCategories, effectiveCustomCategoryName)
+            ?.let { error("Invalid task categories: $it") }
+        val effectiveAssignmentMode = n.assignmentMode ?: parent?.assignmentMode ?: projectRun?.assignmentMode
+        if (effectiveAssignmentMode != null && effectiveAssignmentMode !in ai.antigem.data.teams.project.AssignmentMode.ALL) {
+            error("Unknown task assignment mode: $effectiveAssignmentMode")
+        }
+        if (n.assignmentLocked && effectiveAssignmentMode != AssignmentMode.HYBRID) {
+            error("A locked task assignment is only valid in Hybrid mode.")
+        }
+        if (n.fallbackAllowed && effectiveAssignmentMode == AssignmentMode.AUTOMATIC) {
+            error("Fallback permission is only valid for Manual or Hybrid assignments.")
+        }
+        if (effectiveProjectRunId != null && effectiveAssignmentMode == AssignmentMode.MANUAL && n.requester != "user") {
+            error("Manual-mode project tasks require an explicit user-selected worker.")
+        }
+        val effectiveAssignmentSource = n.assignmentSource ?: when {
+            effectiveAssignmentMode == AssignmentMode.MANUAL -> "manual"
+            effectiveAssignmentMode == AssignmentMode.HYBRID && n.assignmentLocked -> "hybrid_locked"
+            effectiveAssignmentMode == AssignmentMode.HYBRID -> "automatic"
+            effectiveAssignmentMode == AssignmentMode.AUTOMATIC -> "automatic"
+            else -> null
+        }
         val root = parent?.rootId
         val inRoot = root?.let { r -> c.db.tasks("rootId = ?", arrayOf(r)).size } ?: 0
         guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
         // the same brief to the same member under one parent: the task that exists (a routine's runs are each their own)
         if (n.routineId == null) c.db.tasks("owner = ? AND status != ?", arrayOf(ownerM.id, TaskStatus.CANCELLED)).firstOrNull {
-            it.parent == n.parent && it.requester == n.requester && it.brief.trim().equals(n.brief.trim(), true)
+            it.parent == n.parent && it.requester == n.requester && it.projectRunId == effectiveProjectRunId &&
+                it.brief.trim().equals(n.brief.trim(), true)
         }?.let { return@runCatching it }
         val needs = n.needs.mapNotNull { k -> (k.trim().removePrefix("#").toIntOrNull()?.let { c.db.taskByNum(it) } ?: c.db.task(k.trim()))?.id }
         val reviewer = n.reviewer?.takeIf { it.isNotBlank() }?.let { r -> c.member(r.removePrefix("@"))?.id }?.takeIf { it != ownerM.id }
@@ -85,7 +148,13 @@ object TaskEngine {
             brief = n.brief.trim().take(8_000), doneWhen = n.doneWhen?.trim()?.takeIf { it.isNotBlank() }, owner = ownerM.id,
             team = team?.id ?: ownerM.teams.firstOrNull(), requester = n.requester, requesterSession = n.requesterSession,
             cardChat = n.cardChat, parent = parent?.id, rootId = root ?: id, depth = (parent?.depth ?: -1) + 1, needs = needs,
-            reviewer = reviewer, userWords = n.userWords ?: parent?.userWords, note = "given to ${ownerM.name}", routineId = n.routineId
+            reviewer = reviewer, userWords = n.userWords ?: parent?.userWords, note = "given to ${ownerM.name}", routineId = n.routineId,
+            projectRunId = effectiveProjectRunId, primaryCategory = effectivePrimaryCategory,
+            secondaryCategories = effectiveSecondaryCategories, customCategoryName = effectiveCustomCategoryName,
+            assignmentMode = effectiveAssignmentMode, assignmentLocked = n.assignmentLocked,
+            fallbackAllowed = n.fallbackAllowed, assignmentSource = effectiveAssignmentSource,
+            assignmentReason = n.assignmentReason,
+            assignmentUpdatedAt = if (effectiveAssignmentMode != null) now() else null
         )
         if (t.cardChat != null) {
             val seq = c.db.addLine(ChatLine(chatId = t.cardChat!!, speaker = "core", text = cardText(t), taskRef = t.id, level = 0))
@@ -318,12 +387,42 @@ object TaskEngine {
         dispatchIfReady(c.db.task(t.id)!!)
     }
 
-    fun reassign(taskId: String, to: String): Result<Unit> = runCatching {
+    fun reassign(taskId: String, to: String, actor: String): Result<Unit> = runCatching {
         val t = c.db.task(taskId) ?: error("No task")
-        val m = c.member(to.removePrefix("@")) ?: error("No member $to")
-        if (t.settled) error("The task is already ${t.status}")
+        val m = c.member(to.removePrefix("@")) ?: error("No member " + to)
+        if (t.settled) error("The task is already " + t.status)
+        val run = t.projectRunId?.let { c.db.projectRun(it) }
+        if (t.projectRunId != null) {
+            if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
+            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting assignment changes in its current state.")
+            if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
+            if (m.id == t.owner) error("The task is already assigned to this worker.")
+            if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
+                error("The new owner must be one of this project's configured Working Models.")
+            }
+        }
         Scheduler.stopTask(t.owner, t.id)
-        update(t.copy(owner = m.id, sessionId = null, status = TaskStatus.TODO, note = "given to ${m.name}"))
+        val projectAssignment = run != null
+        update(t.copy(
+            owner = m.id,
+            sessionId = null,
+            status = TaskStatus.TODO,
+            note = "given to " + m.name,
+            assignmentMode = if (projectAssignment) AssignmentMode.HYBRID else t.assignmentMode,
+            assignmentLocked = if (projectAssignment) true else t.assignmentLocked,
+            fallbackAllowed = if (projectAssignment) false else t.fallbackAllowed,
+            assignmentSource = if (projectAssignment) "user_locked" else t.assignmentSource,
+            assignmentReason = if (projectAssignment) "The user explicitly changed the task owner." else t.assignmentReason,
+            assignmentUpdatedAt = if (projectAssignment) now() else t.assignmentUpdatedAt
+        ))
+        if (projectAssignment) {
+            c.db.addActivity(
+                "assignment",
+                "Project task #" + t.num + " explicitly locked to " + m.name + " by the user.",
+                memberId = m.id,
+                taskId = t.id
+            )
+        }
         dispatchIfReady(c.db.task(t.id)!!)
     }
 

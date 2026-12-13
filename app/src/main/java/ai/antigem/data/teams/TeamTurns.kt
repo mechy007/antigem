@@ -128,13 +128,13 @@ object TeamTurns {
     }
 
     /** The health check, waiting a moment for an agent whose first sign-in check has not answered yet (Claude at start). */
-    suspend fun healthy(m: Member): MemberHealth.Status {
-        var h = MemberHealth.check(c.vm, m)
+    suspend fun healthy(m: Member, work: Boolean = false): MemberHealth.Status {
+        var h = MemberHealth.check(c.vm, m, work)
         if (!h.ok && h.fix == MemberHealth.Fix.SIGN_IN && m.agentKind == ai.antigem.domain.model.AgentKind.CLAUDE) {
             c.vm.claudeAccount.refreshStatus()
             repeat(20) {
                 delay(500)
-                h = MemberHealth.check(c.vm, m)
+                h = MemberHealth.check(c.vm, m, work)
                 if (h.ok) return h
             }
         }
