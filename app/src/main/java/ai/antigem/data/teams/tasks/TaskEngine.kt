@@ -180,6 +180,12 @@ object TaskEngine {
             c.db.task(stableId)?.let { existing ->
                 require(
                     existing.projectRunId == effectiveProjectRunId &&
+                    existing.requester == "user" &&
+                    existing.requesterSession == null &&
+                    existing.parent == null &&
+                    existing.rootId == existing.id &&
+                    existing.userWords == projectRun?.objective &&
+                    existing.needs.isEmpty() &&
                     existing.owner == ownerM.id &&
                     existing.title == n.title.trim().take(60) &&
                     existing.brief.trim().equals(n.brief.trim(), true) &&
