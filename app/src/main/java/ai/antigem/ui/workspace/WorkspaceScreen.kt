@@ -517,7 +517,7 @@ fun WorkspaceScreen(
                                 )
                             } else {
                                 Text(
-                                    "${members.size} member(s) · ${teams.size} team(s) · ${members.count { TeamCore.isWorking(it.id) }} working",
+                                    "${members.size} member(s) · ${teams.size} team(s) · ${members.count { teamWorking[it.id] == true }} working",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
