@@ -25,7 +25,7 @@ import ai.antigem.ui.chat.ChatViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -183,6 +183,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
                         ?: error("Could not create the isolated OpenCode Planning Model chat.")
                     isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
                     backend.selectModel(isolated.model)
+                    backend.setVariant(isolated.effort.takeIf { it.isNotBlank() })
                     OpenCodeSession(backend, id)
                 } catch (failure: Throwable) {
                     runCatching { backend.stop() }
@@ -217,9 +218,9 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
                 try {
                     backend.teamSetup = claudePlanningSetup(isolated)
                     backend.selectConversation(nativeId)
-                    val saved = withTimeout(30_000L) {
+                    val saved = withTimeoutOrNull(30_000L) {
                         backend.currentConversation.first { it != null && it.id == nativeId && it.modelId.isNotBlank() }
-                    } ?: error("Saved Claude Planning Model metadata did not load.")
+                    } ?: error("Saved Claude Planning Model metadata did not load within 30 seconds.")
                     check(saved.modelId == isolated.model) {
                         "Saved Claude Planning Model session is using '${saved.modelId}', not the captured model '${isolated.model}'. No substitution was made."
                     }
@@ -239,13 +240,27 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
                     applyOpenCodePlanningAgent(isolated)
                     backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
                     backend.selectConversation(nativeId)
-                    val saved = withTimeout(30_000L) {
-                        backend.currentConversation.first { it != null && it.id == nativeId && it.modelId.isNotBlank() }
-                    } ?: error("Saved OpenCode Planning Model metadata did not load.")
-                    check(saved.modelId == isolated.model) {
-                        "Saved OpenCode Planning Model session is using '${saved.modelId}', not the captured model '${isolated.model}'. No substitution was made."
+                    val lookup = withTimeoutOrNull(30_000L) {
+                        true to backend.nativeSessionMetadata(nativeId)
+                    } ?: error("Timed out while verifying the saved OpenCode Planning Model session.")
+                    val saved = lookup.second
+                    if (saved == null) {
+                        // The stored ID represented a local-only chat; no native session was ever created.
+                        backend.startNewChat()
+                        val replacementId = backend.currentConversation.value?.id
+                            ?: error("Could not recreate the unsent OpenCode Planning Model chat.")
+                        isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
+                        backend.selectModel(isolated.model)
+                        backend.setVariant(isolated.effort.takeIf { it.isNotBlank() })
+                        OpenCodeSession(backend, replacementId)
+                    } else {
+                        check(saved.modelId == isolated.model) {
+                            "Saved OpenCode Planning Model session is using '${saved.modelId}', not the captured model '${isolated.model}'. No substitution was made."
+                        }
+                        backend.selectModel(isolated.model)
+                        backend.setVariant(isolated.effort.takeIf { it.isNotBlank() })
+                        OpenCodeSession(backend, nativeId)
                     }
-                    OpenCodeSession(backend, nativeId)
                 } catch (failure: Throwable) {
                     runCatching { backend.stop() }
                     throw failure
@@ -257,7 +272,8 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
 
     private suspend fun awaitOpenCodeReady(backend: OpenCodeChatBackend) {
         if (backend.state.value == OpenCodeState.CHECKING) {
-            withTimeout(45_000L) { backend.state.first { it != OpenCodeState.CHECKING } }
+            withTimeoutOrNull(45_000L) { backend.state.first { it != OpenCodeState.CHECKING } }
+                ?: error("OpenCode did not finish its readiness check within 45 seconds.")
         } else {
             backend.refreshStatus()
         }

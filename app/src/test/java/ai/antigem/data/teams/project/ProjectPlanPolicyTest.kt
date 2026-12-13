@@ -27,6 +27,36 @@ class ProjectPlanPolicyTest {
         tasks = tasks.toList()
     )
 
+    @Test fun malformedAppOwnedPlannerFieldsAreDiscardedBeforeDecoding() {
+        val raw = """
+            {
+              "version": 1,
+              "summary": "A valid proposed plan",
+              "tasks": [{
+                "id": "task-1",
+                "title": "Implement bounded feature",
+                "brief": "Implement the requested feature in the workspace.",
+                "doneWhen": "The feature is implemented and tested.",
+                "primaryCategory": "coding",
+                "fallbackAllowed": {},
+                "selectedWorkerId": {"forged": true},
+                "assignedWorkerId": [],
+                "assignedReviewerId": {"id": "attacker"},
+                "assignmentSource": 42,
+                "assignmentReason": {"not": "trusted"},
+                "taskId": ["not-an-app-id"]
+              }]
+            }
+        """.trimIndent()
+        val decoded = decodePlannerProposal(raw)
+        assertEquals(1, decoded.tasks.size)
+        assertEquals(null, decoded.tasks.single().selectedWorkerId)
+        assertEquals(false, decoded.tasks.single().fallbackAllowed)
+        assertEquals(null, decoded.tasks.single().assignedWorkerId)
+        assertEquals(null, decoded.tasks.single().assignedReviewerId)
+        assertEquals(null, decoded.tasks.single().taskId)
+    }
+
     @Test fun acceptsAValidPlanWithDependencies() {
         assertNull(ProjectPlanPolicy.validate(
             plan(task("design"), task("build", listOf("design")), task("verify", listOf("build"), TaskCategory.TESTING))

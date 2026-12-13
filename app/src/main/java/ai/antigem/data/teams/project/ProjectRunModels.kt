@@ -2,6 +2,10 @@ package ai.antigem.data.teams.project
 
 import ai.antigem.domain.model.AgentKind
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.security.MessageDigest
 
 /** User-visible routing modes for a project run. */
@@ -106,6 +110,25 @@ data class ProjectAcceptance(
     val issues: List<String> = emptyList()
 )
 
+/** Strip app-owned routing values before decoding untrusted Planning Model proposal JSON. */
+internal fun decodePlannerProposal(rawJson: String): ProjectPlan {
+    val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    val root = json.parseToJsonElement(rawJson) as? JsonObject
+        ?: error("The Planning Model proposal must be a JSON object.")
+    val rawTasks = root["tasks"] as? JsonArray
+        ?: error("The Planning Model proposal must contain a tasks array.")
+    val appOwnedFields = setOf(
+        "selectedWorkerId", "fallbackAllowed", "assignedWorkerId", "assignedReviewerId",
+        "assignmentSource", "assignmentReason", "taskId"
+    )
+    val cleanTasks = JsonArray(rawTasks.map { item ->
+        val task = item as? JsonObject ?: return@map item
+        JsonObject(task.filterKeys { it !in appOwnedFields })
+    })
+    val cleanRoot = JsonObject(root.toMutableMap().apply { put("tasks", cleanTasks) })
+    return json.decodeFromJsonElement(ProjectPlan.serializer(), cleanRoot)
+}
+
 /** Model output and app-side approval metadata persisted together for reliable resume. */
 @Serializable
 data class ProjectPlan(
@@ -142,6 +165,8 @@ data class ProjectRun(
     val planAcceptedAt: Long? = null,
     val planningError: String? = null,
     val finalAcceptanceSummary: String? = null,
+    /** Full validated issue list from the last Planning Model final-acceptance pass. */
+    val finalAcceptanceIssues: List<String> = emptyList(),
     val finalAcceptanceVerdict: String? = null,
     val executionStartedAt: Long? = null
 ) {

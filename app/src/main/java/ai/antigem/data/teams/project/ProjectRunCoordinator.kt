@@ -11,6 +11,10 @@ import ai.antigem.data.teams.run.TurnRunner
 import ai.antigem.data.teams.tasks.TaskEngine
 import ai.antigem.domain.model.AgentKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
@@ -27,15 +31,27 @@ import java.util.concurrent.ConcurrentHashMap
 object ProjectRunCoordinator {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val progressLocks = ConcurrentHashMap<String, Any>()
+    private val runningRunIds = MutableStateFlow<Set<String>>(emptySet())
+    val runningRuns: StateFlow<Set<String>> = runningRunIds.asStateFlow()
     private val planJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /** True while a run operation is owned by the coordinator, independent of card composition. */
-    fun isRunning(runId: String): Boolean = locks[runId]?.isLocked == true
+    fun isRunning(runId: String): Boolean = runId in runningRunIds.value
+
+    private suspend fun <T> withRunLock(runId: String, block: suspend () -> T): T =
+        locks.getOrPut(runId) { Mutex() }.withLock {
+            runningRunIds.update { it + runId }
+            try {
+                block()
+            } finally {
+                runningRunIds.update { it - runId }
+            }
+        }
 
     suspend fun generatePlan(runId: String): Result<ProjectRun> {
         var planningAttemptStarted = false
         return try {
-            Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
+            Result.success(withRunLock(runId) {
                 check(TeamCore.attached) { "Teams storage is not ready yet." }
                 var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
                 check(run.planAcceptedAt == null) { "This project plan has already been approved and is immutable." }
@@ -123,8 +139,17 @@ object ProjectRunCoordinator {
                         TeamCore.refreshHidden()
                     }
                 }
+                val storedSession = TeamCore.db.session(sessionId)
+                    ?: error("Could not persist the Planning Model session.")
+                val row = if (storedSession.nativeChatId != session.nativeId) {
+                    // OpenCode can persist a local conversation before the first native prompt creates a session.
+                    // EngineRunner recreates that unsent chat after restart; store the replacement native ID.
+                    storedSession.copy(nativeChatId = session.nativeId, setupHash = setup.key).also {
+                        TeamCore.db.putSession(it)
+                        TeamCore.refreshHidden()
+                    }
+                } else storedSession
                 TeamCore.live[sessionId] = session
-                val row = TeamCore.db.session(sessionId) ?: error("Could not persist the Planning Model session.")
                 val outcome = TeamCore.memberLocks.getOrPut(boss.id) { Mutex() }.withLock {
                     check(!TeamCore.isPaused(boss)) { "The Planning Model was paused before its planning turn could start." }
                     TeamCore.turnState[sessionId] = 0L
@@ -158,7 +183,7 @@ object ProjectRunCoordinator {
                 check(outcome.text.length <= 128_000) { "The Planning Model response exceeded the 128,000-character plan limit." }
                 val json = extractJsonObject(outcome.text)
                     ?: error("The Planning Model did not return a JSON plan object.")
-                val proposed = planJson.decodeFromString<ProjectPlan>(json)
+                val proposed = decodePlannerProposal(json)
                 // Routing and materialization fields belong to AntiGem, never to model output.
                 // Strip them before validation so even forged/empty app-owned values cannot reject a valid proposal.
                 val cleanPlan = proposed.copy(tasks = proposed.tasks.map { task ->
@@ -212,7 +237,7 @@ object ProjectRunCoordinator {
         reviewTaskIds: Set<String>? = null
     ): Result<ProjectRun> {
         return try {
-            Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
+            Result.success(withRunLock(runId) {
                 check(TeamCore.attached) { "Teams storage is not ready yet." }
                 var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
                 val initialPlan = run.plan ?: error("Generate a plan before approving it.")
@@ -397,7 +422,7 @@ object ProjectRunCoordinator {
     suspend fun finalAcceptance(runId: String): Result<ProjectRun> {
         var acceptanceStarted = false
         return try {
-            Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
+            Result.success(withRunLock(runId) {
                 check(TeamCore.attached) { "Teams storage is not ready yet." }
                 var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
                 check(run.planAcceptedAt != null && run.plan != null) { "Approve a plan before final acceptance." }
@@ -519,6 +544,7 @@ object ProjectRunCoordinator {
                             completedAt = now(),
                             planningError = null,
                             finalAcceptanceSummary = decision.summary,
+                            finalAcceptanceIssues = emptyList(),
                             finalAcceptanceVerdict = "PASS",
                             updatedAt = now()
                         )
@@ -530,6 +556,7 @@ object ProjectRunCoordinator {
                             completedAt = null,
                             planningError = decision.issues.joinToString("\n") { "• $it" }.take(2_000),
                             finalAcceptanceSummary = decision.summary,
+                            finalAcceptanceIssues = decision.issues,
                             finalAcceptanceVerdict = "ISSUES",
                             updatedAt = now()
                         )

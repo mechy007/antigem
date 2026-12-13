@@ -7,6 +7,7 @@ package opencode
 // Stored in crew.json next to the config; writeConfig merges it. Verified against OpenCode 2.2.7 (2026-11-22).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +92,7 @@ func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
 		return
 	}
+	previous := cloneCrewDoc(doc)
 	for id, raw := range ch.Agents {
 		if !crewAgentRe.MatchString(id) {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "invalid crew agent id " + id})
@@ -123,10 +125,36 @@ func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
 		err = m.reload(r.Context())
 	}
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+		originalErr := err
+		rollbackErr := writePrivate(m.crewPath(), previous)
+		if rollbackErr == nil {
+			rollbackErr = m.writeConfig()
+		}
+		if rollbackErr == nil {
+			rollbackErr = m.reload(context.Background())
+		}
+		if rollbackErr != nil {
+			originalErr = fmt.Errorf("%w (crew configuration rollback also failed: %v)", originalErr, rollbackErr)
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": originalErr.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+}
+
+func cloneCrewDoc(doc crewDoc) crewDoc {
+	cloneRaw := func(source map[string]json.RawMessage) map[string]json.RawMessage {
+		result := make(map[string]json.RawMessage, len(source))
+		for key, value := range source {
+			result[key] = append(json.RawMessage(nil), value...)
+		}
+		return result
+	}
+	return crewDoc{
+		Agents: cloneRaw(doc.Agents),
+		Servers: cloneRaw(doc.Servers),
+		Deny: append([]string(nil), doc.Deny...),
+	}
 }
 
 func isNull(raw json.RawMessage) bool {

@@ -119,8 +119,10 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
     }
     val allProjectTasksDone = projectTasks.isNotEmpty() && projectTasks.all { it.status == TaskStatus.DONE }
     val scope = TeamCore.scope
-    var busy by remember(run.id) { mutableStateOf(ProjectRunCoordinator.isRunning(run.id)) }
+    val runningRunIds by ProjectRunCoordinator.runningRuns.collectAsState()
+    val busy = run.id in runningRunIds
     var reviewOpen by remember(run.id) { mutableStateOf(false) }
+    var acceptanceIssuesExpanded by remember(run.id) { mutableStateOf(false) }
     var error by remember(run.id, run.updatedAt) { mutableStateOf<String?>(run.planningError) }
 
     Card {
@@ -162,6 +164,16 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                     run.finalAcceptanceSummary?.let {
                         Text("Planning Model acceptance · $it", style = MaterialTheme.typography.bodySmall)
                     }
+                    if (run.finalAcceptanceIssues.isNotEmpty()) {
+                        OutlinedButton(onClick = { acceptanceIssuesExpanded = !acceptanceIssuesExpanded }) {
+                            Text(if (acceptanceIssuesExpanded) "Hide acceptance issues" else "Show ${run.finalAcceptanceIssues.size} acceptance issues")
+                        }
+                        if (acceptanceIssuesExpanded) {
+                            run.finalAcceptanceIssues.forEachIndexed { index, issue ->
+                                Text("${index + 1}. $issue", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                     if (allProjectTasksDone && run.status != ProjectRunStatus.COMPLETED) {
                         Text(
                             "All worker tasks are DONE. The project is not complete until the Planning Model accepts the result.",
@@ -171,13 +183,11 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                         Button(
                             enabled = !busy,
                             onClick = {
-                                busy = true
                                 error = null
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) {
                                         ProjectRunCoordinator.finalAcceptance(run.id)
                                     }
-                                    busy = false
                                     result.onFailure { error = it.message ?: "Final acceptance could not be completed." }
                                     TeamCore.bump()
                                 }
@@ -187,13 +197,11 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                         OutlinedButton(
                             enabled = !busy,
                             onClick = {
-                                busy = true
                                 error = null
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) {
                                         ProjectRunCoordinator.approvePlan(run.id)
                                     }
-                                    busy = false
                                     result.onFailure { error = it.message ?: "Could not resume worker dispatch." }
                                     TeamCore.bump()
                                 }
@@ -213,11 +221,9 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                     Button(
                         enabled = !busy && (run.status == ProjectRunStatus.PLANNING || run.status == ProjectRunStatus.BLOCKED),
                         onClick = {
-                            busy = true
                             error = null
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) { ProjectRunCoordinator.generatePlan(run.id) }
-                                busy = false
                                 result.onFailure { error = it.message ?: "Planning failed." }
                                 TeamCore.bump()
                             }
@@ -236,13 +242,11 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
             error = error,
             onDismiss = { reviewOpen = false },
             onApprove = { assignments, fallbackTaskIds, reviewTaskIds ->
-                busy = true
                 error = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         ProjectRunCoordinator.approvePlan(run.id, assignments, fallbackTaskIds, reviewTaskIds)
                     }
-                    busy = false
                     result.onSuccess { reviewOpen = false }.onFailure {
                         error = it.message ?: "The handoff was interrupted. The saved plan and task IDs are retained; retry will resume the handoff."
                     }

@@ -28,9 +28,14 @@ object TaskTurns {
     private val c get() = TeamCore
 
     /** Runs the task letters of [m] (the caller holds the member's turn lock). */
-    suspend fun run(m: Member, letters: List<Letter>) {
-        val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return
-        if (letters.any { it.kind == "review" } && t.reviewer == m.id) reviewTurn(m, t) else ownerTurn(m, t, letters)
+    suspend fun run(m: Member, letters: List<Letter>): Boolean {
+        val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return false
+        return if (letters.any { it.kind == "review" } && t.reviewer == m.id) {
+            reviewTurn(m, t)
+            false
+        } else {
+            ownerTurn(m, t, letters)
+        }
     }
 
     private data class TaskSessionContext(
@@ -169,13 +174,13 @@ object TaskTurns {
         }
     }
 
-    private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>) {
-        var t = c.db.task(t0.id) ?: return
+    private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>): Boolean {
+        var t = c.db.task(t0.id) ?: return false
         if (t.settled || t.owner != m.id) return
         val claimedAssignmentRevision = t.assignmentUpdatedAt
         if (TaskEngine.turnsInRoot(t.rootId) >= TaskEngine.MAX_TURNS_PER_ROOT) {
             TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
-            return
+            return false
         }
         val context = sessionFor(m, t, work = true).getOrElse { failure ->
             val reason = failure.message ?: "The worker session could not be opened."
@@ -184,14 +189,14 @@ object TaskTurns {
             } else {
                 TaskEngine.update(t.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
             }
-            return
+            return false
         }
         val row = context.row
         val session = context.session
-        val currentClaim = c.db.task(t.id) ?: return
+        val currentClaim = c.db.task(t.id) ?: return false
         if (currentClaim.owner != m.id || currentClaim.assignmentUpdatedAt != claimedAssignmentRevision || currentClaim.settled) {
             TaskEngine.refreshCards(currentClaim)
-            return
+            return false
         }
         t = currentClaim.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = currentClaim.attempts + 1, startedAt = currentClaim.startedAt ?: System.currentTimeMillis(),
             note = "${m.name} is working on it")
@@ -237,16 +242,17 @@ object TaskTurns {
         val evidence = evidenceOf(msgs)
         c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
             lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
-        val latestClaim = c.db.task(t.id) ?: return
+        val latestClaim = c.db.task(t.id) ?: return false
         if (latestClaim.owner != m.id || latestClaim.assignmentUpdatedAt != claimedAssignmentRevision) {
             TaskEngine.refreshCards(latestClaim)
-            return
+            return false
         }
         t = latestClaim
         if (evidence.isNotBlank()) t = t.copy(evidence = evidence)
         c.db.putTask(t)
         c.db.addLife(m.id, "task #${t.num} \"${t.title.take(40)}\"", "status ${TaskEngine.statusWord(t.status)}" +
             (if (evidence.isNotBlank()) " · $evidence" else "") + (if (out.text.isNotBlank()) " · you said: \"${out.text.take(160)}\"" else ""), sessionId = row.id)
+        var retryRequested = false
         when {
             // the member settled it with team_task (finish / ask / block) during the turn
             t.status != TaskStatus.DOING -> TaskEngine.refreshCards(t)
@@ -260,9 +266,11 @@ object TaskTurns {
                 // a cut turn runs once more (never after an outward action: Phase 4's broker marks those)
                 TaskEngine.update(t.copy(status = TaskStatus.TODO, note = "retrying after: ${out.error?.take(80) ?: out.status}"))
                 TaskEngine.dispatchIfReady(c.db.task(t.id)!!)
+                retryRequested = true
             }
             else -> TaskEngine.failed(t, out.error ?: "no answer (${out.status})")
         }
+        return retryRequested
     }
 
     private suspend fun reviewTurn(m: Member, t: TeamTask) {
