@@ -107,6 +107,7 @@ object TaskTurns {
         val folder = projectWorkspace ?: teamFolder
         val setup2 = if (folder != null) setup.copy(folder = folder) else setup
         return try {
+            val desiredReadOnlyRole = if (readOnlyProjectReview) "review" else null
             val session = if (existing == null) {
                 if (readOnlyProjectReview) {
                     c.engine.startReadOnly(sessionMember.agentKind, setup2)
@@ -114,20 +115,43 @@ object TaskTurns {
                     c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
                 }
             } else {
-                c.live[sid] ?: if (readOnlyProjectReview) {
-                    c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
+                if (existing.readOnlyRole != desiredReadOnlyRole) {
+                    // A legacy task chat may have been opened with normal worker tools. Stop that process and
+                    // reattach with the correct policy before any more task/review text is sent.
+                    c.live.remove(sid)?.let { previous ->
+                        runCatching { previous.stop() }
+                        previous.release()
+                    }
+                    if (readOnlyProjectReview) {
+                        c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    } else {
+                        c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    }
                 } else {
-                    c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    c.live[sid] ?: if (readOnlyProjectReview) {
+                        c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    } else {
+                        c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    }
                 }
             }
-            val row = existing ?: TeamSession(
-                id = sid, memberId = m.id, agent = sessionMember.agentKind, nativeChatId = session.nativeId,
-                place = Place.TASK, taskId = t.id, title = "◆ ${m.name} · #${t.num}",
-                setupHash = if (c.engine.personaInMessage(sessionMember.agentKind)) "" else setup2.key,
-                lastLifeSeq = c.db.lastLifeSeq(m.id)
-            ).also {
-                c.db.putSession(it)
-                c.refreshHidden()
+            val row = when {
+                existing == null -> TeamSession(
+                    id = sid, memberId = m.id, agent = sessionMember.agentKind, nativeChatId = session.nativeId,
+                    place = Place.TASK, taskId = t.id, title = "◆ ${m.name} · #${t.num}",
+                    setupHash = if (c.engine.personaInMessage(sessionMember.agentKind)) "" else setup2.key,
+                    lastLifeSeq = c.db.lastLifeSeq(m.id),
+                    readOnlyRole = desiredReadOnlyRole
+                ).also {
+                    c.db.putSession(it)
+                    c.refreshHidden()
+                }
+                existing.readOnlyRole != desiredReadOnlyRole -> existing.copy(
+                    agent = sessionMember.agentKind,
+                    readOnlyRole = desiredReadOnlyRole,
+                    setupHash = setup2.key
+                ).also { c.db.putSession(it) }
+                else -> existing
             }
             c.live[sid] = session
             Result.success(TaskSessionContext(row, session, sessionMember, setup2))
