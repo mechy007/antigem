@@ -266,9 +266,12 @@ object TaskTurns {
     }
 
     private suspend fun reviewTurn(m: Member, t: TeamTask) {
-        if (t.status != TaskStatus.REVIEW) return
+        if (t.status != TaskStatus.REVIEW || t.reviewer != m.id) return
+        val reviewAssignmentRevision = t.assignmentUpdatedAt
         val context = sessionFor(m, t, work = false).getOrElse { failure ->
-            TaskEngine.reviewUnavailable(t, m.id, failure.message ?: "reviewer session could not be opened")
+            TaskEngine.reviewUnavailable(
+                t, m.id, failure.message ?: "reviewer session could not be opened", reviewAssignmentRevision
+            )
             return
         }
         val row = context.row
@@ -305,7 +308,8 @@ object TaskTurns {
             TaskEngine.reviewUnavailable(
                 t,
                 m.id,
-                error.message ?: error::class.simpleName ?: "review execution failed"
+                error.message ?: error::class.simpleName ?: "review execution failed",
+                reviewAssignmentRevision
             )
             return
         } finally {
@@ -323,9 +327,9 @@ object TaskTurns {
         c.db.addLife(m.id, "review of #${t.num}", "you answered: \"${verdict.take(200)}\"", sessionId = row.id)
         val current = c.db.task(t.id) ?: return
         if (out.status == "done" && verdict.isNotBlank()) {
-            TaskEngine.reviewVerdict(current, m.id, verdict)
+            TaskEngine.reviewVerdict(current, m.id, verdict, reviewAssignmentRevision)
         } else {
-            TaskEngine.reviewUnavailable(current, m.id, out.error ?: out.status.ifBlank { "empty reviewer response" })
+            TaskEngine.reviewUnavailable(current, m.id, out.error ?: out.status.ifBlank { "empty reviewer response" }, reviewAssignmentRevision)
         }
     }
 
@@ -336,7 +340,9 @@ object TaskTurns {
         appendLine("Brief: ${t.brief}")
         t.doneWhen?.let { appendLine("Done when: $it") }
         t.reviewer?.let { appendLine("${TaskEngine.nameOf(it)} reviews it before it counts as done.") }
-        c.teams.value.firstOrNull { it.id == t.team }?.folder?.let { appendLine("Work in: $it") }
+        val projectFolder = t.projectRunId?.let { c.db.projectRun(it)?.workspaceRef }
+        val effectiveFolder = projectFolder ?: c.teams.value.firstOrNull { it.id == t.team }?.folder
+        effectiveFolder?.let { appendLine("Work in: $it") }
     }
 
     /** "4 commands (1 failed), 2 files changed (a.ts, b.ts)" from the turn's tool calls. */
