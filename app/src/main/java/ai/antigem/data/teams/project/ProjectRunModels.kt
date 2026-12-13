@@ -167,8 +167,9 @@ object ProjectRunPolicy {
         if (existing.workers != updated.workers) return "The Working Model roster is immutable; create a new run to change it."
         if (existing.workspaceRef != updated.workspaceRef) return "A project run cannot silently change its workspace."
         if (existing.createdAt != updated.createdAt) return "A project run cannot change its creation timestamp."
-        if (existing.status in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED) && updated.status != existing.status) {
-            return "A terminal project run cannot be reopened; create a new run instead."
+        if (existing.status in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) {
+            if (updated.status != existing.status) return "A terminal project run cannot be reopened; create a new run instead."
+            if (updated.copy(updatedAt = existing.updatedAt) != existing) return "A terminal project run is immutable."
         }
         if (updated.updatedAt < existing.updatedAt) return "A stale project-run snapshot cannot overwrite newer state."
         return null
