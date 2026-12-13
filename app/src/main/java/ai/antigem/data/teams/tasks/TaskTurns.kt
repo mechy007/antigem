@@ -47,8 +47,16 @@ object TaskTurns {
         val snapshot = t.projectRunId?.let { runId ->
             val run = c.db.projectRun(runId)
                 ?: return Result.failure(IllegalStateException("Project run $runId is missing; its worker identity cannot be verified."))
-            if (run.status !in ai.antigem.data.teams.project.ProjectRunStatus.ACCEPTS_TASKS) {
-                return Result.failure(IllegalStateException("Project run is not accepting worker tasks in its current state."))
+            if (run.plan == null || run.planAcceptedAt == null) {
+                return Result.failure(IllegalStateException("The project plan has not been approved for execution."))
+            }
+            if (run.status in setOf(
+                    ai.antigem.data.teams.project.ProjectRunStatus.COMPLETED,
+                    ai.antigem.data.teams.project.ProjectRunStatus.FAILED,
+                    ai.antigem.data.teams.project.ProjectRunStatus.CANCELLED
+                )
+            ) {
+                return Result.failure(IllegalStateException("The project run has reached a terminal state."))
             }
             run.workers.singleOrNull { it.memberId == m.id }
                 ?: return Result.failure(IllegalStateException("This member is not present in the project's captured worker roster."))
@@ -83,8 +91,10 @@ object TaskTurns {
             sessionMember, sid, h, work = useWorkModel,
             modelOverride = snapshot?.modelId, effortOverride = snapshot?.effort
         )
-        val folder = c.teams.value.firstOrNull { it.id == t.team }?.folder
-        val setup2 = if (setup.folder == null && folder != null) setup.copy(folder = folder) else setup
+        val projectWorkspace = t.projectRunId?.let { runId -> c.db.projectRun(runId)?.workspaceRef }
+        val teamFolder = c.teams.value.firstOrNull { it.id == t.team }?.folder
+        val folder = projectWorkspace ?: teamFolder
+        val setup2 = if (folder != null) setup.copy(folder = folder) else setup
         return try {
             val session = if (existing == null) {
                 c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
