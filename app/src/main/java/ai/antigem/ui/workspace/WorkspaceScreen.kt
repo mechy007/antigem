@@ -156,7 +156,7 @@ fun WorkspaceScreen(
             .onFailure { workspaceError = L.workspace.main.collaborationError(it.message ?: L.workspace.main.storageError) }
     }
     LaunchedEffect(storeLoadError) {
-        storeLoadError?.let { workspaceError = L.workspace.main.couldNotSaveCanvas(it) }
+        storeLoadError?.let { workspaceError = L.workspace.main.workspaceRestoreFailed(it) }
     }
 
     LaunchedEffect(workspaceError, isActive) {
@@ -315,7 +315,9 @@ fun WorkspaceScreen(
                                             viewModel.currentConversation.first { it != null }
                                         }
                                     }
-                                    if (viewModel.currentConversation.value != null) {
+                                    if (viewModel.currentConversation.value != null && viewModel.isUploadingAttachment.value) {
+                                        workspaceError = L.workspace.main.preparingAttachments
+                                    } else if (viewModel.currentConversation.value != null) {
                                         viewModel.sendMessage(message)
                                         prompt = ""
                                         onOpenChat()
@@ -655,7 +657,7 @@ fun WorkspaceScreen(
                                                     Access.rank(it.access) > Access.rank(Access.READ)
                                                 }?.name
                                                 taskTarget = writableLead ?: writableMember.orEmpty()
-                                                taskTitle = "Implement agreed plan"
+                                                taskTitle = L.workspace.main.implementAgreedPlan
                                                 taskBrief = decision.text
                                                 taskDoneWhen = L.workspace.main.implementationDoneWhen
                                                 taskError = null
