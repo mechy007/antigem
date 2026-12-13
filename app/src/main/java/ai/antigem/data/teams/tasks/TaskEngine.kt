@@ -377,7 +377,7 @@ object TaskEngine {
         dispatchIfReady(c.db.task(t.id)!!)
     }
 
-    fun reassign(taskId: String, to: String, actor: String = "user"): Result<Unit> = runCatching {
+    fun reassign(taskId: String, to: String, actor: String): Result<Unit> = runCatching {
         val t = c.db.task(taskId) ?: error("No task")
         val m = c.member(to.removePrefix("@")) ?: error("No member " + to)
         if (t.settled) error("The task is already " + t.status)
