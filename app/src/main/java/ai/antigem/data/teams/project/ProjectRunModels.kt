@@ -140,6 +140,7 @@ data class ProjectRun(
     val planAcceptedAt: Long? = null,
     val planningError: String? = null,
     val finalAcceptanceSummary: String? = null,
+    val finalAcceptanceVerdict: String? = null,
     val executionStartedAt: Long? = null
 ) {
     val planningMemberId: String get() = planningModel.memberId
@@ -243,7 +244,7 @@ object ProjectRunPolicy {
         }
         if (run.planAcceptedAt != null && run.plan == null) return "An approved project run must retain its validated plan."
         if (run.status == ProjectRunStatus.COMPLETED &&
-            (run.planAcceptedAt == null || run.finalAcceptanceSummary.isNullOrBlank())
+            (run.planAcceptedAt == null || run.finalAcceptanceVerdict != "PASS" || run.finalAcceptanceSummary.isNullOrBlank())
         ) {
             return "A project run can be completed only after the Planning Model records a final PASS decision."
         }
