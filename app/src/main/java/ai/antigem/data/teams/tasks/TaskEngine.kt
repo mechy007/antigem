@@ -188,6 +188,7 @@ object TaskEngine {
             error("Fallback permission is only valid for Manual or Hybrid assignments.")
         }
         val effectiveAssignmentSource = n.assignmentSource ?: when {
+            manualChildProposal -> "manual_pending_user"
             effectiveAssignmentMode == AssignmentMode.MANUAL -> "manual"
             effectiveAssignmentMode == AssignmentMode.HYBRID && n.assignmentLocked -> "hybrid_locked"
             effectiveAssignmentMode == AssignmentMode.HYBRID -> "automatic"
@@ -277,6 +278,9 @@ object TaskEngine {
             if (run.planAcceptedAt == null || run.status !in setOf(
                     ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER, ProjectRunStatus.REVIEW
                 )) return
+            // Manual child proposals use the proposing worker only as a placeholder owner.
+            // They must remain undispatched until an explicit user reassignment changes this source.
+            if (t.assignmentMode == AssignmentMode.MANUAL && t.assignmentSource == "manual_pending_user") return
         }
         val needs = t.needs.mapNotNull { c.db.task(it) }
         if (needs.any { !it.settled }) return
@@ -285,10 +289,18 @@ object TaskEngine {
             settle(c.db.task(t.id)!!)
             return
         }
-        if (c.db.pendingLetters().any { it.taskId == t.id && it.kind == "task" && it.to == t.owner }) return
-        c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.owner, kind = "task", taskId = t.id, from = t.requester,
-            text = "Start task #${t.num}.", priority = 4, rootId = t.rootId))
-        Scheduler.kick()
+        val enqueued = c.db.transaction {
+            // Serialize the pending-letter check with insertion so concurrent resume/dependency
+            // settlement cannot enqueue two starts for the same task-owner assignment.
+            if (c.db.pendingLetters().any { it.taskId == t.id && it.kind == "task" && it.to == t.owner }) {
+                false
+            } else {
+                c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.owner, kind = "task", taskId = t.id, from = t.requester,
+                    text = "Start task #${t.num}.", priority = 4, rootId = t.rootId))
+                true
+            }
+        }
+        if (enqueued) Scheduler.kick()
     }
 
     // ------------------------------------------------------------------ results
