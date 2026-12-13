@@ -75,3 +75,53 @@ func TestPlanningCrewAgentUsesCrewNamespaceAndOnlyReadPermissions(t *testing.T) 
 		t.Fatalf("planning-only setup unexpectedly registers MCP servers: doc=%#v merged=%#v", doc.Servers, servers)
 	}
 }
+
+
+func TestConcurrentCrewUpdatesPreserveEveryAgent(t *testing.T) {
+    home := t.TempDir()
+    m := NewManager(home, home, "")
+    ids := []string{"crew-plan-alpha", "crew-plan-beta", "crew-plan-gamma", "crew-plan-delta"}
+    var wg sync.WaitGroup
+    errs := make(chan string, len(ids))
+    for _, id := range ids {
+        wg.Add(1)
+        go func(id string) {
+            defer wg.Done()
+            body := `{"agents":{"` + id + `":{"system":"read only","hidden":true}}}`
+            req := httptest.NewRequest("POST", "/crew", strings.NewReader(body))
+            rec := httptest.NewRecorder()
+            m.handleCrew(rec, req)
+            var result struct {
+                Success bool   `json:"success"`
+                Error   string `json:"error"`
+            }
+            if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+                errs <- err.Error()
+                return
+            }
+            if rec.Code != 200 || !result.Success {
+                errs <- result.Error
+            }
+        }(id)
+    }
+    wg.Wait()
+    close(errs)
+    for err := range errs {
+        t.Errorf("concurrent crew update failed: %s", err)
+    }
+
+    req := httptest.NewRequest("GET", "/crew", nil)
+    rec := httptest.NewRecorder()
+    m.handleCrew(rec, req)
+    var result struct {
+        Agents map[string]json.RawMessage `json:"agents"`
+    }
+    if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+        t.Fatal(err)
+    }
+    for _, id := range ids {
+        if _, ok := result.Agents[id]; !ok {
+            t.Errorf("concurrent crew update lost agent %q; got %v", id, result.Agents)
+        }
+    }
+}
