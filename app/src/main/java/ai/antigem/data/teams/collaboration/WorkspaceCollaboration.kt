@@ -4,6 +4,7 @@ import ai.antigem.data.teams.Access
 import ai.antigem.data.teams.Member
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.TeamTurns
+import ai.antigem.i18n.L
 import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
@@ -107,11 +108,20 @@ object WorkspaceCollaboration {
                     require(snapshot.schemaVersion == SCHEMA_VERSION) {
                         "Unsupported collaboration snapshot schema: ${snapshot.schemaVersion}"
                     }
-                    _state.value = snapshot.snapshot
+                    val restored = snapshot.snapshot
+                    _state.value = if (restored.isRunning) {
+                        restored.copy(
+                            phase = "failed",
+                            error = "AntiGem closed before this collaboration finished. Its provider conversations are retained; restart the review to continue.",
+                            completedAt = System.currentTimeMillis()
+                        )
+                    } else {
+                        restored
+                    }
                 } catch (error: Exception) {
                     persistenceBlocked = true
                     _state.value = _state.value.copy(
-                        persistenceWarning = "The saved collaboration history could not be read and was preserved. New results will remain available only during this session."
+                        persistenceWarning = L.workspace.main.collaborationRestoreFailed
                     )
                     Log.w(TAG, "Could not restore collaboration snapshot; preserving the file", error)
                 }
@@ -128,7 +138,16 @@ object WorkspaceCollaboration {
             val bytes = snapshotJson.encodeToString(
                 DiskSnapshot(SCHEMA_VERSION, _state.value.copy(persistenceWarning = null))
             ).toByteArray(StandardCharsets.UTF_8)
-            val stream = target.startWrite()
+            val stream = try {
+                target.startWrite()
+            } catch (error: Exception) {
+                persistenceBlocked = true
+                _state.value = _state.value.copy(
+                    persistenceWarning = L.workspace.main.collaborationSaveFailed(error.message ?: L.workspace.main.storageError)
+                )
+                Log.w(TAG, "Could not start collaboration snapshot write", error)
+                return@withLock
+            }
             try {
                 stream.write(bytes)
                 stream.fd.sync()
@@ -140,7 +159,7 @@ object WorkspaceCollaboration {
                 runCatching { target.failWrite(stream) }
                 persistenceBlocked = true
                 _state.value = _state.value.copy(
-                    persistenceWarning = "Collaboration results could not be saved: ${error.message ?: "storage error"}."
+                    persistenceWarning = L.workspace.main.collaborationSaveFailed(error.message ?: L.workspace.main.storageError)
                 )
                 Log.w(TAG, "Could not commit collaboration snapshot", error)
             }
