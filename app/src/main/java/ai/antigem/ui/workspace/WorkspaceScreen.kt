@@ -618,6 +618,20 @@ fun WorkspaceScreen(
                                         decision.text.ifBlank { decision.error ?: L.workspace.main.resultUnavailable }.take(2_000),
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                    if (collaboration.phase == "completed") {
+                                        OutlinedButton(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                taskTarget = TeamCore.members.value.firstOrNull { it.id == decision.memberId }?.name
+                                                    ?: TeamCore.members.value.firstOrNull { it.id in collaboration.participantIds }?.name.orEmpty()
+                                                taskTitle = "Implement agreed plan"
+                                                taskBrief = decision.text
+                                                taskDoneWhen = L.workspace.main.implementationDoneWhen
+                                                taskError = null
+                                                taskDialogOpen = true
+                                            }
+                                        ) { Text(L.workspace.main.delegateApprovedPlan) }
+                                    }
                                 }
                                 collaboration.error?.let {
                                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
