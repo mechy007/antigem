@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlanningProviderPolicyTest {
-    @Test fun onlyProvidersWithPerSessionNoToolsIsolationAreAllowed() {
+    @Test fun onlyProvidersWithPerSessionExecutionIsolationAreAllowed() {
         assertTrue(PlanningProviderPolicy.supports(AgentKind.CLAUDE))
         assertTrue(PlanningProviderPolicy.supports(AgentKind.OPENCODE))
         assertTrue(!PlanningProviderPolicy.supports(AgentKind.CODEX))
