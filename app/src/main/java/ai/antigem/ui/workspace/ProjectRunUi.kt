@@ -144,7 +144,7 @@ private fun ProjectRunCreateDialog(
     val eligible = remember(members) { members.filter { it.agentKind != AgentKind.LOCAL } }
     var planningId by rememberSaveable { mutableStateOf(eligible.firstOrNull()?.id.orEmpty()) }
     var workerCount by rememberSaveable { mutableStateOf("2") }
-    var workerIds by rememberSaveable {
+    var workerIds by remember {
         mutableStateOf(eligible.filter { it.id != eligible.firstOrNull()?.id }.take(2).map { it.id }.toSet())
     }
     var objective by rememberSaveable { mutableStateOf(initialObjective) }
@@ -196,12 +196,9 @@ private fun ProjectRunCreateDialog(
                             selected = planningId == member.id,
                             onClick = {
                                 planningId = member.id
-                                workerIds = workerIds - member.id
-                                if (workerIds.size < requiredCount) {
-                                    workerIds = workerIds + eligible.firstOrNull { it.id != member.id && it.id !in workerIds }?.id.orEmpty()
-                                        .takeIf { it.isNotBlank() }
-                                        .let { id -> if (id.isBlank()) workerIds else workerIds + id }
-                                }
+                                val remaining = workerIds - member.id
+                                val replacement = eligible.firstOrNull { it.id != member.id && it.id !in remaining }?.id
+                                workerIds = if (remaining.size < requiredCount && replacement != null) remaining + replacement else remaining
                             },
                             label = { Text(member.name + " · " + member.agentKind.name) }
                         )
