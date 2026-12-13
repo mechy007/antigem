@@ -142,8 +142,9 @@ mod tests {
             "request_count": 1,
             "estimated_cost_micros_usd": null
         });
-        let result = evaluate_context_window_json(&context.to_string(), &request.to_string(), false)
-            .expect("valid context evaluation");
+        let result =
+            evaluate_context_window_json(&context.to_string(), &request.to_string(), false)
+                .expect("valid context evaluation");
         assert_eq!(result["decision"], "pause_unknown_limit");
     }
 
