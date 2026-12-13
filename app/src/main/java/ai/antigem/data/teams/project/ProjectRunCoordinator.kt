@@ -71,7 +71,10 @@ object ProjectRunCoordinator {
                     "The captured Planning Model thinking level '${snapshot.effort}' is unavailable. No substitution was made."
                 }
 
-                val setup = TeamCore.planningSetupFor(boss, sessionId, health)
+                val workspaceFolder = run.workspaceRef?.removePrefix("file://")?.takeIf { it.startsWith("/") }
+                val setup = TeamCore.planningSetupFor(boss, sessionId, health).let { base ->
+                    if (workspaceFolder != null) base.copy(folder = workspaceFolder) else base
+                }
                 val savedRow = TeamCore.db.session(sessionId)
                 val session = if (savedRow != null) {
                     check(savedRow.place == Place.HELPER && savedRow.memberId == boss.id && savedRow.agent == agent) {
@@ -129,7 +132,14 @@ object ProjectRunCoordinator {
                 val proposed = planJson.decodeFromString<ProjectPlan>(json)
                 ProjectPlanPolicy.validate(proposed)?.let { error(it) }
                 val cleanPlan = proposed.copy(tasks = proposed.tasks.map {
-                    it.copy(selectedWorkerId = null, taskId = null)
+                    it.copy(
+                        selectedWorkerId = null,
+                        fallbackAllowed = false,
+                        assignedWorkerId = null,
+                        assignmentSource = null,
+                        assignmentReason = null,
+                        taskId = null
+                    )
                 })
                 val updated = run.copy(
                     plan = cleanPlan,
@@ -473,7 +483,7 @@ object ProjectRunCoordinator {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$runId:$planTaskId".toByteArray())
             .take(12)
-            .joinToString("") { "%02x".format(it) }
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         return "k_project_$digest"
     }
 
