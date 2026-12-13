@@ -235,7 +235,13 @@ object TaskEngine {
                 it.brief.trim().equals(n.brief.trim(), true)
         }?.let { return@runCatching it }
         val needs = n.needs.mapNotNull { k -> (k.trim().removePrefix("#").toIntOrNull()?.let { c.db.taskByNum(it) } ?: c.db.task(k.trim()))?.id }
-        val reviewer = n.reviewer?.takeIf { it.isNotBlank() }?.let { r -> c.member(r.removePrefix("@"))?.id }?.takeIf { it != ownerM.id }
+        val reviewer = n.reviewer?.takeIf { it.isNotBlank() }?.let { r ->
+            val resolved = c.member(r.removePrefix("@"))
+            if (resolved == null && effectiveProjectRunId != null) {
+                error("The project's persisted independent reviewer is no longer available; approval cannot silently drop the review requirement.")
+            }
+            resolved?.id
+        }?.takeIf { it != ownerM.id }
         val id = n.stableId ?: ("k_" + UUID.randomUUID().toString().replace("-", "").take(10))
         var t = TeamTask(
             id = id, num = c.db.nextTaskNum(), title = n.title.trim().take(60).ifBlank { titleOf(n.brief) },
