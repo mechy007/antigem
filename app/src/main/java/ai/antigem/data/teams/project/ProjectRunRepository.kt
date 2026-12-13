@@ -1,6 +1,7 @@
 package ai.antigem.data.teams.project
 
 import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.teams.health.MemberHealth
 import java.util.UUID
 
 /** Creates and persists a project-run snapshot. This does not start provider sessions or dispatch work. */
@@ -22,6 +23,23 @@ object ProjectRunRepository {
         require(workers.size in 2..4) { "Choose between two and four Working Models." }
         require(workers.none { it.id == boss.id }) { "The Planning Model cannot also be a Working Model." }
 
+        val bossHealth = MemberHealth.check(TeamCore.vm, boss)
+        check(bossHealth.ok) { "Planning Model is unavailable: ${bossHealth.reason}" }
+        val bossModel = bossHealth.model.ifBlank { boss.talk.model.trim() }
+        check(bossModel.isNotBlank()) { "Select an explicit model for the Planning Model before saving this run." }
+        val workerSnapshots = workers.map { member ->
+            val health = MemberHealth.check(TeamCore.vm, member, work = true)
+            check(health.ok) { "${member.name} is unavailable: ${health.reason}" }
+            val model = health.model.ifBlank { member.workChoice.model.trim() }
+            check(model.isNotBlank()) { "Select an explicit work model for ${member.name} before saving this run." }
+            ProjectModelSnapshot(
+                memberId = member.id,
+                agentId = member.agentKind.name,
+                modelId = model,
+                effort = health.effort.ifBlank { member.workChoice.effort.trim() }
+            )
+        }
+
         val criteria = acceptanceCriteria.lineSequence()
             .map { it.trim() }
             .filter { it.isNotBlank() }
@@ -34,17 +52,10 @@ object ProjectRunRepository {
             planningModel = ProjectModelSnapshot(
                 memberId = boss.id,
                 agentId = boss.agentKind.name,
-                modelId = boss.talk.model.trim(),
-                effort = boss.talk.effort.trim()
+                modelId = bossModel,
+                effort = bossHealth.effort.ifBlank { boss.talk.effort.trim() }
             ),
-            workers = workers.map { member ->
-                ProjectModelSnapshot(
-                    memberId = member.id,
-                    agentId = member.agentKind.name,
-                    modelId = member.workChoice.model.trim(),
-                    effort = member.workChoice.effort.trim()
-                )
-            },
+            workers = workerSnapshots,
             assignmentMode = assignmentMode,
             priority = priority
         )
