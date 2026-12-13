@@ -1,0 +1,252 @@
+package ai.antigem.data.teams.collaboration
+
+import ai.antigem.data.teams.Access
+import ai.antigem.data.teams.Member
+import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.teams.TeamTurns
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+/**
+ * A bounded multi-member collaboration workflow built on AntiGem Teams' existing member sessions.
+ *
+ * It deliberately does not create a second provider runtime: every participant uses TeamTurns/EngineRunner,
+ * its own configured provider login, model, health checks, quota reporting and permission policy.
+ * The first pass is independent; the second is a cross-review; one selected lead arbitrates the collected
+ * evidence. There is no unbounded debate/retry loop and no automatic code execution.
+ */
+object WorkspaceCollaboration {
+    const val MAX_PARTICIPANTS = 4
+    const val MAX_ANALYSIS_CHARS = 5_000
+    const val MAX_REVIEW_CHARS = 3_000
+
+    data class AgentResult(
+        val memberId: String,
+        val memberName: String,
+        val provider: String,
+        val model: String,
+        val status: String,
+        val text: String = "",
+        val error: String? = null,
+        val nativeConversationId: String? = null,
+        val durationMs: Long? = null
+    )
+
+    data class Snapshot(
+        val id: String = "",
+        val objective: String = "",
+        /** idle | independent_analysis | peer_review | arbitration | completed | failed */
+        val phase: String = "idle",
+        val participantIds: List<String> = emptyList(),
+        val analyses: List<AgentResult> = emptyList(),
+        val reviews: List<AgentResult> = emptyList(),
+        val decision: AgentResult? = null,
+        val error: String? = null,
+        val startedAt: Long? = null,
+        val completedAt: Long? = null
+    ) {
+        val isRunning: Boolean
+            get() = phase in setOf("independent_analysis", "peer_review", "arbitration")
+    }
+
+    private val mutex = Mutex()
+    private val _state = MutableStateFlow(Snapshot())
+    val state: StateFlow<Snapshot> = _state.asStateFlow()
+
+    /**
+     * Runs one independent-analysis → peer-review → arbitration cycle.
+     *
+     * Selected members must have Talk or Read access. This keeps this analysis workflow from escalating
+     * their configured permissions. The workflow never enables global tools and does not run implementation.
+     */
+    suspend fun run(objective: String, memberIds: List<String>): Snapshot = mutex.withLock {
+        check(TeamCore.attached) { "AntiGem Teams is not ready yet." }
+        val brief = objective.trim()
+        require(brief.isNotBlank()) { "Enter a project objective first." }
+        require(brief.length <= 8_000) { "The objective must be 8,000 characters or fewer." }
+
+        val distinctIds = memberIds.distinct()
+        require(distinctIds.size in 2..MAX_PARTICIPANTS) {
+            "Choose between 2 and $MAX_PARTICIPANTS AI team members."
+        }
+        val membersById = TeamCore.members.value.associateBy { it.id }
+        val selected = distinctIds.map { id ->
+            membersById[id] ?: error("A selected team member is no longer available.")
+        }
+        val unsafe = selected.filter { Access.rank(it.access) > Access.rank(Access.READ) }
+        require(unsafe.isEmpty()) {
+            "Review-only collaboration requires Talk or Read access. Change access for: ${unsafe.joinToString { it.name }}."
+        }
+        val id = UUID.randomUUID().toString()
+        _state.value = Snapshot(
+            id = id,
+            objective = brief,
+            phase = "independent_analysis",
+            participantIds = distinctIds,
+            startedAt = System.currentTimeMillis()
+        )
+
+        val analyses = selected.mapInParallel { member ->
+            invoke(
+                member = member,
+                prompt = independentPrompt(brief),
+                newTopic = true
+            )
+        }
+        _state.value = _state.value.copy(analyses = analyses)
+
+        val successfulAnalyses = analyses.filter { it.status == "done" && it.text.isNotBlank() }
+        if (successfulAnalyses.size < 2) {
+            return@withLock finishFailure(
+                "Fewer than two members returned a usable independent analysis. Check provider availability and team member health."
+            )
+        }
+
+        _state.value = _state.value.copy(phase = "peer_review")
+        val reviews = successfulAnalyses.map { reviewer ->
+            asyncResult(reviewer, selected, successfulAnalyses, brief)
+        }
+        _state.value = _state.value.copy(reviews = reviews)
+
+        val successfulReviews = reviews.filter { it.status == "done" && it.text.isNotBlank() }
+        if (successfulReviews.isEmpty()) {
+            return@withLock finishFailure(
+                "Independent analyses were collected, but no peer review completed. No decision was published."
+            )
+        }
+
+        val lead = selected.firstOrNull { it.id == successfulAnalyses.first().memberId } ?: selected.first()
+        _state.value = _state.value.copy(phase = "arbitration")
+        val decisionPrompt = arbitrationPrompt(brief, successfulAnalyses, successfulReviews)
+        val decision = invoke(lead, decisionPrompt, newTopic = false)
+        _state.value = _state.value.copy(
+            decision = decision,
+            phase = if (decision.status == "done" && decision.text.isNotBlank()) "completed" else "failed",
+            error = decision.error ?: if (decision.text.isBlank()) "The arbitration agent returned no decision." else null,
+            completedAt = System.currentTimeMillis()
+        )
+        _state.value
+    }
+
+    private suspend fun asyncResult(
+        reviewer: AgentResult,
+        selected: List<Member>,
+        analyses: List<AgentResult>,
+        objective: String
+    ): AgentResult {
+        val member = selected.first { it.id == reviewer.memberId }
+        val otherAnalyses = analyses.filterNot { it.memberId == reviewer.memberId }
+        val prompt = buildString {
+            appendLine("PEER REVIEW ONLY — do not implement or change files.")
+            appendLine("Objective: $objective")
+            appendLine()
+            appendLine("Review the following independent proposals. Identify incorrect assumptions, missing requirements, unsupported claims, security/safety risks, and the smallest set of tests or evidence needed.")
+            appendLine("Do not merely agree. Distinguish verified facts from assumptions. Give concrete corrections and explain any unresolved disagreement.")
+            otherAnalyses.forEach { analysis ->
+                appendLine()
+                appendLine("Proposal from ${analysis.memberName} (${analysis.provider}/${analysis.model}):")
+                appendLine(analysis.text.take(MAX_ANALYSIS_CHARS))
+            }
+            appendLine()
+            appendLine("Return: critical findings, evidence/verification gaps, recommended corrections, and a one-line verdict.")
+        }.take(20_000)
+        return invoke(member, prompt, newTopic = false).copy(memberName = reviewer.memberName)
+    }
+
+    private suspend fun invoke(member: Member, prompt: String, newTopic: Boolean): AgentResult {
+        return try {
+            val reply = TeamTurns.dm(
+                m0 = member,
+                text = prompt,
+                newTopic = newTopic,
+                allowGlobal = false,
+                listed = false
+            )
+            AgentResult(
+                memberId = member.id,
+                memberName = member.name,
+                provider = member.agentKind.name,
+                model = member.workChoice.model.ifBlank { member.talk.model },
+                status = reply.status,
+                text = reply.text.take(MAX_ANALYSIS_CHARS),
+                error = reply.error,
+                nativeConversationId = reply.nativeId,
+                durationMs = reply.ms
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AgentResult(
+                memberId = member.id,
+                memberName = member.name,
+                provider = member.agentKind.name,
+                model = member.workChoice.model.ifBlank { member.talk.model },
+                status = "failed",
+                error = error.message ?: error::class.java.simpleName
+            )
+        }
+    }
+
+    private suspend fun <T> List<Member>.mapInParallel(block: suspend (Member) -> T): List<T> =
+        coroutineScope { map { member -> async(Dispatchers.IO) { block(member) } }.awaitAll() }
+
+    private suspend fun finishFailure(message: String): Snapshot {
+        _state.value = _state.value.copy(
+            phase = "failed",
+            error = message,
+            completedAt = System.currentTimeMillis()
+        )
+        return _state.value
+    }
+
+    private fun independentPrompt(objective: String) = """
+        INDEPENDENT ANALYSIS ONLY — do not implement, execute commands, or change files.
+        Work independently. Do not assume other agents' conclusions.
+        
+        Project objective:
+        $objective
+        
+        Produce a practical proposal with:
+        1. Your understanding of the objective and explicit assumptions.
+        2. Proposed architecture/work breakdown and dependencies.
+        3. Risks, failure modes, security/privacy concerns and constraints.
+        4. Evidence that would confirm or falsify your approach.
+        5. Test and verification plan.
+        6. Open questions or unresolved trade-offs.
+        
+        Label facts, estimates and assumptions separately. Be precise; do not claim tests or actions were performed when they were not.
+    """.trim().take(10_000)
+
+    private fun arbitrationPrompt(
+        objective: String,
+        analyses: List<AgentResult>,
+        reviews: List<AgentResult>
+    ) = buildString {
+        appendLine("ARBITRATION — synthesize the collected analyses and peer reviews into one evidence-aware plan.")
+        appendLine("Do not invent consensus. State unresolved dissent and missing evidence.")
+        appendLine()
+        appendLine("Objective: $objective")
+        analyses.forEach { result ->
+            appendLine()
+            appendLine("Independent analysis — ${result.memberName} (${result.provider}/${result.model}):")
+            appendLine(result.text.take(MAX_ANALYSIS_CHARS))
+        }
+        reviews.forEach { result ->
+            appendLine()
+            appendLine("Peer review — ${result.memberName}:")
+            appendLine(result.text.take(MAX_REVIEW_CHARS))
+        }
+        appendLine()
+        appendLine("Return a unified recommendation, why it wins, the strongest objections, evidence gaps, dependencies, and a staged implementation/verification checklist. Clearly mark what remains unverified.")
+    }.take(32_000)
+}
