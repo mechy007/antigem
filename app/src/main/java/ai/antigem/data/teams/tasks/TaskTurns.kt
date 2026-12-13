@@ -27,12 +27,18 @@ import java.util.UUID
 object TaskTurns {
     private val c get() = TeamCore
 
+    enum class RunResult { NONE, RETRY, REDISPATCH }
+
+    /** A stale owner turn must hand the wake-up to the currently accepted TODO assignment. */
+    internal fun shouldRedispatch(status: String, settled: Boolean): Boolean =
+        !settled && status == TaskStatus.TODO
+
     /** Runs the task letters of [m] (the caller holds the member's turn lock). */
-    suspend fun run(m: Member, letters: List<Letter>): Boolean {
-        val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return false
+    suspend fun run(m: Member, letters: List<Letter>): RunResult {
+        val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return RunResult.NONE
         return if (letters.any { it.kind == "review" } && t.reviewer == m.id) {
             reviewTurn(m, t)
-            false
+            RunResult.NONE
         } else {
             ownerTurn(m, t, letters)
         }
@@ -174,13 +180,16 @@ object TaskTurns {
         }
     }
 
-    private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>): Boolean {
-        var t = c.db.task(t0.id) ?: return false
-        if (t.settled || t.owner != m.id) return false
+    private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>): RunResult {
+        var t = c.db.task(t0.id) ?: return RunResult.NONE
+        if (t.settled) return RunResult.NONE
+        if (t.owner != m.id) {
+            return if (shouldRedispatch(t.status, t.settled)) RunResult.REDISPATCH else RunResult.NONE
+        }
         val claimedAssignmentRevision = t.assignmentUpdatedAt
         if (TaskEngine.turnsInRoot(t.rootId) >= TaskEngine.MAX_TURNS_PER_ROOT) {
             TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
-            return false
+            return RunResult.NONE
         }
         val context = sessionFor(m, t, work = true).getOrElse { failure ->
             val reason = failure.message ?: "The worker session could not be opened."
@@ -193,10 +202,10 @@ object TaskTurns {
         }
         val row = context.row
         val session = context.session
-        val currentClaim = c.db.task(t.id) ?: return false
+        val currentClaim = c.db.task(t.id) ?: return RunResult.NONE
         if (currentClaim.owner != m.id || currentClaim.assignmentUpdatedAt != claimedAssignmentRevision || currentClaim.settled) {
             TaskEngine.refreshCards(currentClaim)
-            return false
+            return if (shouldRedispatch(currentClaim.status, currentClaim.settled)) RunResult.REDISPATCH else RunResult.NONE
         }
         t = currentClaim.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = currentClaim.attempts + 1, startedAt = currentClaim.startedAt ?: System.currentTimeMillis(),
             note = "${m.name} is working on it")
@@ -242,10 +251,10 @@ object TaskTurns {
         val evidence = evidenceOf(msgs)
         c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
             lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
-        val latestClaim = c.db.task(t.id) ?: return false
+        val latestClaim = c.db.task(t.id) ?: return RunResult.NONE
         if (latestClaim.owner != m.id || latestClaim.assignmentUpdatedAt != claimedAssignmentRevision) {
             TaskEngine.refreshCards(latestClaim)
-            return false
+            return if (shouldRedispatch(latestClaim.status, latestClaim.settled)) RunResult.REDISPATCH else RunResult.NONE
         }
         t = latestClaim
         if (evidence.isNotBlank()) t = t.copy(evidence = evidence)
@@ -270,7 +279,7 @@ object TaskTurns {
             }
             else -> TaskEngine.failed(t, out.error ?: "no answer (${out.status})")
         }
-        return retryRequested
+        return if (retryRequested) RunResult.RETRY else RunResult.NONE
     }
 
     private suspend fun reviewTurn(m: Member, t: TeamTask) {
