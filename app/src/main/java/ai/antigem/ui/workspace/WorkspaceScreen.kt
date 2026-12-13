@@ -783,7 +783,7 @@ fun WorkspaceScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(member.name, fontWeight = FontWeight.Medium)
                                 Text(
-                                    "${member.agentKind.name} · ${member.workChoice.model.ifBlank { member.talk.model }.ifBlank { "default model" }} · ${member.access}",
+                                    "${member.agentKind.name} · ${member.talk.model.ifBlank { "default model" }} · ${member.access}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
