@@ -4,10 +4,10 @@ The Planning Model is the single boss for a project run. It proposes and evaluat
 
 ## Provider allowlist
 
-Only providers with a verified per-session no-tools control are currently accepted as the Planning Model:
+Only providers with a verified per-session no-execution-tools control are currently accepted as the Planning Model:
 
-- **Claude**: the Planning Model session is started with an empty builtin tool list, an empty MCP server map, strict MCP configuration, and Claude's `plan` permission mode. The bridge translates this into `--tools ""` and `--strict-mcp-config`. No `team` MCP endpoint or token is attached.
-- **OpenCode**: the Planning Model gets a dedicated hidden `crew-plan-…` agent with one wildcard deny-all permission rule. The planning agent does not register AntiGem's shared MCP server.
+- **Claude**: the Planning Model session is started with an local read/search tool allowlist, an empty MCP server map, strict MCP configuration, and only the local `Read`, `Grep`, and `Glob` tools, and Claude's `plan` permission mode. The bridge translates this into `--tools "Read,Grep,Glob"` and `--strict-mcp-config`. No `team` MCP endpoint or token is attached.
+- **OpenCode**: the Planning Model gets a dedicated hidden `crew-plan-…` agent with a wildcard deny-all permission rule followed only by `read`, `glob`, and `grep` allow rules. The planning agent does not register AntiGem's shared MCP server.
 
 The following providers are intentionally rejected for the boss role until an equivalent per-session boundary is verified:
 
@@ -21,7 +21,7 @@ These providers remain available as Working Models where the normal worker execu
 
 1. A Planning Model session is created only through `EngineRunner.startPlanning` or reattached through `attachPlanning`.
 2. Both entry points validate the provider allowlist and require a captured model ID.
-3. Planning setup clears the team token and sets `Access.TALK`; no worker task/message/note/later tools are connected.
+3. Planning setup clears the team token, uses `Access.READ`, advertises no team tools in its persona, and sets a read-only Planning Model charter; no worker task/message/note/later tools, shell, write, or edit tools are connected.
 4. Unsupported providers fail closed. They are not redirected to a normal member session.
 5. The OpenCode planning agent ID must remain in the bridge's `crew-[A-Za-z0-9_-]{1,64}` namespace.
 6. A prompt instruction is not considered a security boundary. The provider's actual session/tool configuration is the boundary.
