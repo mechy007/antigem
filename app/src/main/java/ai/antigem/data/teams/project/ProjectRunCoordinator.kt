@@ -399,8 +399,11 @@ object ProjectRunCoordinator {
     ): String? {
         if (!required) return null
         val eligible = run.workers.filter { worker ->
+            val reviewer = TeamCore.member(worker.memberId)
             worker.memberId != ownerId &&
                 PlanningProviderPolicy.supports(AgentKind.valueOf(worker.agentId)) &&
+                reviewer != null &&
+                Access.rank(reviewer.access) >= Access.rank(Access.READ) &&
                 candidates.any { it.memberId == worker.memberId && it.healthy && it.available && !it.paused }
         }.sortedWith(compareBy<ai.antigem.data.teams.project.ProjectModelSnapshot> {
             candidates.first { candidate -> candidate.memberId == it.memberId }.workload
