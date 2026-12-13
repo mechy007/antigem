@@ -10,6 +10,11 @@ import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -20,7 +25,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -69,6 +73,7 @@ object WorkspaceCollaboration {
             get() = phase in setOf("independent_analysis", "peer_review", "arbitration")
     }
 
+    private const val TAG = "WorkspaceCollaboration"
     private const val SCHEMA_VERSION = 1
     private val snapshotJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
