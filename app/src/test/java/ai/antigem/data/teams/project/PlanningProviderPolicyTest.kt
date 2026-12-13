@@ -19,7 +19,7 @@ class PlanningProviderPolicyTest {
     @Test fun unsupportedProvidersReturnActionableReasons() {
         assertNull(PlanningProviderPolicy.validate(AgentKind.CLAUDE.name))
         assertNull(PlanningProviderPolicy.validate(AgentKind.OPENCODE.name))
-        assertTrue(PlanningProviderPolicy.validate(AgentKind.CODEX.name)!!.contains("no-tools"))
+        assertTrue(PlanningProviderPolicy.validate(AgentKind.CODEX.name)!!.contains("no-execution-tools"))
         assertTrue(PlanningProviderPolicy.validate(AgentKind.AGY.name)!!.contains("shared/global"))
         assertTrue(PlanningProviderPolicy.validate(AgentKind.DSH.name)!!.contains("shared/global"))
         assertTrue(PlanningProviderPolicy.validate(AgentKind.LOCAL.name)!!.contains("On-device"))
