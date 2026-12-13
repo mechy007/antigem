@@ -147,3 +147,8 @@ Add a compact run setup and status surface for boss, 2–4 workers, assignment m
 ## Verification status
 
 This audit was performed against source files fetched from `antigem-next` at the baseline SHA above. No code, database, UI, or build behavior is changed by this document. Runtime implementation and test/build execution remain pending subsequent implementation PRs.
+
+
+## Repository-wide reverse-engineering report
+
+The current repository inventory, branch archaeology, Android/Go/Rust execution map, security findings and phased product integration plan are documented in [AntiGem repository reverse-engineering report](antigem-reverse-engineering-report.md). The report distinguishes source inspection from unverified runtime/device behavior and records the open CI/release safety proposals.
