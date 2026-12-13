@@ -19,6 +19,8 @@ import java.io.File
  * Android's own SQLite, no extra library. The file lives in `~/.antigem/teams/` next to the Markdown files.
  */
 class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.absolutePath, null, VERSION) {
+    private val transactionDepth = ThreadLocal.withInitial { 0 }
+    private val transactionRollbackOnly = ThreadLocal.withInitial { false }
 
     data class UsageOverview(
         val turns: Long = 0,
@@ -244,20 +246,37 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     // ------------------------------------------------------------------ project runs
 
     /** Store a validated, immutable-roster project-run snapshot. */
-    /** Run a group of Teams storage mutations as one durable SQLite transaction. */
+    /** Run a group of Teams storage mutations as one durable SQLite transaction. Nested calls share the outer transaction. */
     fun <T> transaction(block: () -> T): T {
         val db = writableDatabase
-        db.beginTransaction()
-        return try {
+        val depth = transactionDepth.get()
+        val outermost = depth == 0
+        if (outermost) {
+            transactionRollbackOnly.set(false)
+            db.beginTransaction()
+        }
+        transactionDepth.set(depth + 1)
+        try {
             val result = block()
-            db.setTransactionSuccessful()
-            result
+            if (outermost && !transactionRollbackOnly.get()) db.setTransactionSuccessful()
+            return result
+        } catch (failure: Throwable) {
+            transactionRollbackOnly.set(true)
+            throw failure
         } finally {
-            db.endTransaction()
+            transactionDepth.set(depth)
+            if (outermost) {
+                try {
+                    db.endTransaction()
+                } finally {
+                    transactionRollbackOnly.set(false)
+                    transactionDepth.set(0)
+                }
+            }
         }
     }
 
-    fun putProjectRun(run: ProjectRun) {
+    fun putProjectRun(run: ProjectRun) = transaction {
         ai.antigem.data.teams.project.ProjectRunPolicy.validateRun(run)?.let { error(it) }
         projectRun(run.id)?.let { existing ->
             ai.antigem.data.teams.project.ProjectRunPolicy.validateUpdate(existing, run)?.let { error(it) }
@@ -269,6 +288,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             put("status", run.status)
             put("updatedAt", run.updatedAt)
         }, SQLiteDatabase.CONFLICT_REPLACE)
+        Unit
     }
 
     /** A corrupt/future snapshot is preserved in SQLite but not returned as a usable run. */
