@@ -204,7 +204,7 @@ object TaskTurns {
             } else {
                 TaskEngine.update(t.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
             }
-            return false
+            return RunResult.NONE
         }
         val row = context.row
         val session = context.session
