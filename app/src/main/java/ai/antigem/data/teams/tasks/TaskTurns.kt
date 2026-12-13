@@ -122,7 +122,6 @@ object TaskTurns {
                         try {
                             previous.stop()
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            previous.release()
                             throw cancelled
                         } catch (_: Exception) {
                             // The old process is best-effort cleanup; it is never reused for a review.
