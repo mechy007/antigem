@@ -1,7 +1,6 @@
 package ai.antigem.data.teams.project
 
 import ai.antigem.data.teams.Access
-import ai.antigem.data.teams.Letter
 import ai.antigem.data.teams.ModelChoice
 import ai.antigem.data.teams.Place
 import ai.antigem.data.teams.TaskStatus
@@ -126,6 +125,7 @@ object ProjectRunCoordinator {
                     outcome.error ?: "The Planning Model did not return a completed plan."
                 }
 
+                check(outcome.text.length <= 128_000) { "The Planning Model response exceeded the 128,000-character plan limit." }
                 val json = extractJsonObject(outcome.text)
                     ?: error("The Planning Model did not return a JSON plan object.")
                 val proposed = planJson.decodeFromString<ProjectPlan>(json)
@@ -186,17 +186,32 @@ object ProjectRunCoordinator {
                     return@withLock (TeamCore.db.projectRun(runId) ?: run)
                 }
                 ProjectPlanPolicy.validate(initialPlan)?.let { error(it) }
-                check(run.status == ProjectRunStatus.WAITING_FOR_USER) { "The plan is not ready for approval." }
+                check(run.status == ProjectRunStatus.WAITING_FOR_USER || initialPlan.tasks.any { it.assignedWorkerId != null }) {
+                    "The plan is not ready for approval."
+                }
+                val planTaskIds = initialPlan.tasks.map { it.id }.toSet()
+                require(userAssignments.keys.all { it in planTaskIds }) { "A worker selection references an unknown plan task." }
+                require(fallbackTaskIds.all { it in planTaskIds }) { "A fallback permission references an unknown plan task." }
+                require(reviewTaskIds == null || reviewTaskIds.all { it in planTaskIds }) {
+                    "A peer-review choice references an unknown plan task."
+                }
 
                 val assignedPlan = initialPlan.copy(tasks = initialPlan.tasks.map { task ->
                     val selected = userAssignments[task.id]?.takeIf { it.isNotBlank() } ?: task.selectedWorkerId
-                    if (task.assignedWorkerId != null && selected != task.selectedWorkerId) {
-                        error("Task '${task.title}' already has a persisted routing decision; its worker selection cannot be changed during recovery.")
+                    val fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed
+                    val requiresReview = reviewTaskIds?.let { task.id in it } ?: task.requiresReview
+                    if (task.assignedWorkerId != null && (
+                            selected != task.selectedWorkerId ||
+                                fallbackAllowed != task.fallbackAllowed ||
+                                requiresReview != task.requiresReview
+                        )
+                    ) {
+                        error("Task '${task.title}' already has a persisted routing decision; worker, fallback and review choices cannot be changed during recovery.")
                     }
                     task.copy(
                         selectedWorkerId = selected,
-                        fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed,
-                        requiresReview = reviewTaskIds?.let { task.id in it } ?: task.requiresReview
+                        fallbackAllowed = fallbackAllowed,
+                        requiresReview = requiresReview
                     )
                 })
                 val planRun = run.copy(plan = assignedPlan, status = ProjectRunStatus.READY, updatedAt = now())
@@ -241,6 +256,7 @@ object ProjectRunCoordinator {
                     )
                 })
                 val routedRun = run.copy(plan = routedPlan, status = ProjectRunStatus.READY, updatedAt = now())
+                ProjectRunPolicy.validateRun(routedRun)?.let { error("Invalid approved plan routing: $it") }
 
                 // Persist every worker decision before creating tasks; retries never silently reroute.
                 run = run.copy(plan = routedPlan, planningError = null, updatedAt = now())
