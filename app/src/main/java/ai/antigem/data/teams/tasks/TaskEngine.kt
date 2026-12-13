@@ -95,9 +95,18 @@ object TaskEngine {
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
             if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
         }
+        val inheritsPrimaryCategory = n.primaryCategory == null || n.primaryCategory == parent?.primaryCategory
         val effectivePrimaryCategory = n.primaryCategory ?: parent?.primaryCategory
-        val effectiveSecondaryCategories = if (n.secondaryCategories.isNotEmpty()) n.secondaryCategories else parent?.secondaryCategories.orEmpty()
-        val effectiveCustomCategoryName = n.customCategoryName ?: parent?.customCategoryName
+        val effectiveSecondaryCategories = when {
+            n.secondaryCategories.isNotEmpty() -> n.secondaryCategories
+            inheritsPrimaryCategory -> parent?.secondaryCategories.orEmpty()
+            else -> emptyList()
+        }
+        val effectiveCustomCategoryName = when {
+            n.customCategoryName != null -> n.customCategoryName
+            inheritsPrimaryCategory -> parent?.customCategoryName
+            else -> null
+        }
         if (effectiveProjectRunId != null && effectivePrimaryCategory == null) {
             error("A project task must have a primary task category.")
         }
@@ -128,7 +137,8 @@ object TaskEngine {
         guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
         // the same brief to the same member under one parent: the task that exists (a routine's runs are each their own)
         if (n.routineId == null) c.db.tasks("owner = ? AND status != ?", arrayOf(ownerM.id, TaskStatus.CANCELLED)).firstOrNull {
-            it.parent == n.parent && it.requester == n.requester && it.brief.trim().equals(n.brief.trim(), true)
+            it.parent == n.parent && it.requester == n.requester && it.projectRunId == effectiveProjectRunId &&
+                it.brief.trim().equals(n.brief.trim(), true)
         }?.let { return@runCatching it }
         val needs = n.needs.mapNotNull { k -> (k.trim().removePrefix("#").toIntOrNull()?.let { c.db.taskByNum(it) } ?: c.db.task(k.trim()))?.id }
         val reviewer = n.reviewer?.takeIf { it.isNotBlank() }?.let { r -> c.member(r.removePrefix("@"))?.id }?.takeIf { it != ownerM.id }
