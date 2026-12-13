@@ -41,14 +41,17 @@ on:
 permissions:
   contents: read
 
+# Keep the active validation run alive when another commit arrives. GitHub keeps
+# one pending run per group and replaces an older pending run with the newest.
 concurrency:
-  group: antigem-next-android-${{ github.ref }}
-  cancel-in-progress: true
+  group: antigem-next-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   android-debug:
     name: Run Android unit tests and build an unsigned debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Check out full history
         uses: actions/checkout@v4
