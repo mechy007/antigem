@@ -61,17 +61,26 @@ object WorkspaceStore {
 
     /** Safe to call repeatedly from Activity recreation or Compose. */
     @Synchronized
-    fun initialize(context: Context) {
-        if (atomicFile != null) return
-        val directory = File(context.applicationContext.filesDir, "workspace").apply {
-            if (!exists() && !mkdirs() && !isDirectory) {
-                throw IOException("Could not create the workspace directory.")
+    fun initialize(context: Context): Exception? {
+        if (atomicFile != null) return null
+        loadFailure?.let { return it }
+        return try {
+            val directory = File(context.applicationContext.filesDir, "workspace").apply {
+                if (!exists() && !mkdirs() && !isDirectory) {
+                    throw IOException("Could not create the workspace directory.")
+                }
             }
+            val baseFile = File(directory, "default-workspace.json")
+            workspaceBaseFile = baseFile
+            atomicFile = AtomicFile(baseFile)
+            scope.launch { reload() }
+            null
+        } catch (error: Exception) {
+            loadFailure = error
+            _ready.value = true
+            Log.e(TAG, "Could not initialize workspace storage; writes are disabled", error)
+            error
         }
-        val baseFile = File(directory, "default-workspace.json")
-        workspaceBaseFile = baseFile
-        atomicFile = AtomicFile(baseFile)
-        scope.launch { reload() }
     }
 
     private suspend fun awaitReady() {
