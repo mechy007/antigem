@@ -200,12 +200,12 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
             busy = busy,
             error = error,
             onDismiss = { reviewOpen = false },
-            onApprove = { assignments, fallbackTaskIds ->
+            onApprove = { assignments, fallbackTaskIds, reviewTaskIds ->
                 busy = true
                 error = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        ProjectRunCoordinator.approvePlan(run.id, assignments, fallbackTaskIds)
+                        ProjectRunCoordinator.approvePlan(run.id, assignments, fallbackTaskIds, reviewTaskIds)
                     }
                     busy = false
                     result.onSuccess { reviewOpen = false }.onFailure {
@@ -226,7 +226,7 @@ private fun ProjectPlanReviewDialog(
     busy: Boolean,
     error: String?,
     onDismiss: () -> Unit,
-    onApprove: (Map<String, String?>, Set<String>) -> Unit
+    onApprove: (Map<String, String?>, Set<String>, Set<String>) -> Unit
 ) {
     val plan = run.plan ?: return
     val workers = remember(members, run.workers) {
@@ -237,6 +237,9 @@ private fun ProjectPlanReviewDialog(
     }
     var fallbackTaskIds by remember(run.id, run.planGeneratedAt) {
         mutableStateOf(plan.tasks.filter { it.fallbackAllowed }.map { it.id }.toSet())
+    }
+    var reviewTaskIds by remember(run.id, run.planGeneratedAt) {
+        mutableStateOf(plan.tasks.filter { it.requiresReview }.map { it.id }.toSet())
     }
     val manualMissing = run.assignmentMode == AssignmentMode.MANUAL &&
         plan.tasks.any { assignments[it.id].isNullOrBlank() }
@@ -269,8 +272,15 @@ private fun ProjectPlanReviewDialog(
                         if (task.dependencies.isNotEmpty()) {
                             Text("Depends on · " + task.dependencies.joinToString(), style = MaterialTheme.typography.labelSmall)
                         }
-                        if (task.requiresReview) {
-                            Text("Independent peer review required", style = MaterialTheme.typography.labelSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = task.id in reviewTaskIds,
+                                enabled = !busy,
+                                onCheckedChange = { checked ->
+                                    reviewTaskIds = if (checked) reviewTaskIds + task.id else reviewTaskIds - task.id
+                                }
+                            )
+                            Text("Require independent peer review", style = MaterialTheme.typography.bodySmall)
                         }
                         if (run.assignmentMode != AssignmentMode.AUTOMATIC) {
                             Text(
@@ -282,7 +292,10 @@ private fun ProjectPlanReviewDialog(
                                 if (run.assignmentMode == AssignmentMode.HYBRID) {
                                     FilterChip(
                                         selected = assignments[task.id] == null,
-                                        onClick = { assignments = assignments + (task.id to null) },
+                                        onClick = {
+                                            assignments = assignments + (task.id to null)
+                                            fallbackTaskIds = fallbackTaskIds - task.id
+                                        },
                                         enabled = !busy,
                                         label = { Text("Automatic") }
                                     )
@@ -323,7 +336,7 @@ private fun ProjectPlanReviewDialog(
         confirmButton = {
             Button(
                 enabled = !busy && !manualMissing && validSelections,
-                onClick = { onApprove(assignments, fallbackTaskIds) }
+                onClick = { onApprove(assignments, fallbackTaskIds.intersect(assignments.filterValues { !it.isNullOrBlank() }.keys), reviewTaskIds) }
             ) { Text(if (busy) "Creating tasks…" else "Approve plan and start workers") }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Not now") } }
