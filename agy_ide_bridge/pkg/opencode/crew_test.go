@@ -2,6 +2,9 @@ package opencode
 
 import (
 	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 )
 
