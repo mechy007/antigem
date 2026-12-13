@@ -155,6 +155,38 @@ class ProjectPlanPolicyTest {
         assertTrue(ProjectRunPolicy.validateRun(incomplete)!!.contains("complete worker routing and materialization snapshot"))
     }
 
+    @Test fun acceptedReviewTasksRequireAnIndependentPersistedReviewer() {
+        val routed = task("review").copy(
+            requiresReview = true,
+            assignedWorkerId = "worker-a",
+            assignedReviewerId = "worker-b",
+            assignmentSource = "automatic",
+            assignmentReason = "Selected from the eligible project roster.",
+            taskId = ProjectPlanPolicy.stableTaskId("run-review", "review")
+        )
+        val run = ProjectRun(
+            id = "run-review",
+            objective = "Build feature",
+            planningModel = ProjectModelSnapshot("boss", "CLAUDE", "claude-model"),
+            workers = listOf(
+                ProjectModelSnapshot("worker-a", "CODEX", "codex-model"),
+                ProjectModelSnapshot("worker-b", "DSH", "dsh-model")
+            ),
+            status = ProjectRunStatus.RUNNING,
+            plan = plan(routed),
+            planAcceptedAt = 10L
+        )
+        assertNull(ProjectRunPolicy.validateRun(run))
+        assertTrue(
+            ProjectRunPolicy.validateRun(run.copy(plan = plan(routed.copy(assignedReviewerId = null))))
+                .orEmpty().contains("independent reviewer")
+        )
+        assertTrue(
+            ProjectRunPolicy.validateRun(run.copy(plan = plan(routed.copy(assignedReviewerId = "worker-a"))))
+                .orEmpty().contains("distinct member")
+        )
+    }
+
     @Test fun stableTaskIdsAreDeterministicAndRunScoped() {
         val first = ProjectPlanPolicy.stableTaskId("run-a", "task-1")
         assertEquals(first, ProjectPlanPolicy.stableTaskId("run-a", "task-1"))
