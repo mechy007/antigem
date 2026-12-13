@@ -120,6 +120,7 @@ fun WorkspaceScreen(
     val scope = rememberCoroutineScope()
     val notes by WorkspaceStore.notes.collectAsState()
     val canvasPositions by WorkspaceStore.canvasPositions.collectAsState()
+    val storeLoadError by WorkspaceStore.loadError.collectAsState()
     val members by TeamCore.members.collectAsState()
     val teams by TeamCore.teams.collectAsState()
     val teamVersion by TeamCore.version.collectAsState()
@@ -154,6 +155,10 @@ fun WorkspaceScreen(
         runCatching { WorkspaceCollaboration.initialize(context) }
             .onFailure { workspaceError = L.workspace.main.collaborationError(it.message ?: L.workspace.main.storageError) }
     }
+    LaunchedEffect(storeLoadError) {
+        storeLoadError?.let { workspaceError = L.workspace.main.couldNotSaveCanvas(it) }
+    }
+
     LaunchedEffect(workspaceError, isActive) {
         val message = workspaceError
         if (isActive && message != null) {
@@ -300,7 +305,7 @@ fun WorkspaceScreen(
                             shape = RoundedCornerShape(22.dp)
                         )
                         IconButton(
-                            enabled = (prompt.isNotBlank() || attachments.isNotEmpty()) && currentConversation?.readOnly != true,
+                            enabled = (prompt.isNotBlank() || attachments.isNotEmpty()) && !isUploading && currentConversation?.readOnly != true,
                             onClick = {
                                 val message = prompt.trim().ifBlank { L.workspace.main.pleaseReviewAttachments }
                                 scope.launch {
@@ -632,7 +637,7 @@ fun WorkspaceScreen(
                                 collaboration.decision?.let { decision ->
                                     Text(L.workspace.main.decision, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        decision.text.ifBlank { decision.error ?: L.workspace.main.resultUnavailable }.take(2_000),
+                                        decision.text.ifBlank { decision.error ?: L.workspace.main.resultUnavailable },
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     if (collaboration.phase == "completed") {
@@ -980,6 +985,7 @@ private fun CanvasCard(
 ) {
     val density = LocalDensity.current
     val cardScope = rememberCoroutineScope()
+    val latestCommittedPosition by androidx.compose.runtime.rememberUpdatedState(position)
     var x by remember(id) { mutableFloatStateOf(position.x.toFloat()) }
     var y by remember(id) { mutableFloatStateOf(position.y.toFloat()) }
     var dragging by remember(id) { mutableStateOf(false) }
@@ -1019,8 +1025,8 @@ private fun CanvasCard(
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (error: Exception) {
-                                        x = position.x.toFloat()
-                                        y = position.y.toFloat()
+                                        x = latestCommittedPosition.x.toFloat()
+                                        y = latestCommittedPosition.y.toFloat()
                                         onMoveFailed(error)
                                     } finally {
                                         dragging = false
