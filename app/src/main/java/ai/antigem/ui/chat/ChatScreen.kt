@@ -371,6 +371,8 @@ private fun BoxScope.ChatJumpButton(
 fun ChatScreen(
     viewModel: ChatViewModel = viewModel(),
     isInFloatingWindow: Boolean = false,
+    /** False while the preserved conversation surface is hidden behind the primary workspace. */
+    isSurfaceVisible: Boolean = true,
     onOpenFullScreen: () -> Unit = {},
     onMinimizeWindow: () -> Unit = {},
     onNavigateToIde: () -> Unit = {},
@@ -1753,16 +1755,16 @@ fun ChatScreen(
         }
     }
 
-    BackHandler(enabled = showArtifactsDrawer) {
+    BackHandler(enabled = isSurfaceVisible && showArtifactsDrawer) {
         showArtifactsDrawer = false
     }
 
-    BackHandler(enabled = conversationBackStack.isNotEmpty() && !drawerState.isOpen && drawerState.targetValue != DrawerValue.Open && !showArtifactsDrawer) {
+    BackHandler(enabled = isSurfaceVisible && conversationBackStack.isNotEmpty() && !drawerState.isOpen && drawerState.targetValue != DrawerValue.Open && !showArtifactsDrawer) {
         navigateBackConversation()
     }
 
     // Back shrinks the expanded text box first (registered last, so it comes before the handlers above)
-    BackHandler(enabled = inputExpanded && !drawerState.isOpen && !showArtifactsDrawer) {
+    BackHandler(enabled = isSurfaceVisible && inputExpanded && !drawerState.isOpen && !showArtifactsDrawer) {
         inputExpanded = false
     }
 
