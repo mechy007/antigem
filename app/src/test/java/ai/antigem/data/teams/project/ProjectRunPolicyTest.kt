@@ -48,6 +48,41 @@ class ProjectRunPolicyTest {
         qualityScore = quality
     )
 
+    @Test fun projectRunUpdateCannotSilentlyChangeBossOrWorkers() {
+        val original = run()
+        assertEquals(null, ProjectRunPolicy.validateUpdate(original, original.copy(updatedAt = original.updatedAt + 1)))
+        assertTrue(ProjectRunPolicy.validateUpdate(
+            original,
+            original.copy(workers = original.workers.reversed(), updatedAt = original.updatedAt + 1)
+        ) != null)
+        assertTrue(ProjectRunPolicy.validateUpdate(
+            original,
+            original.copy(planningModel = original.planningModel.copy(modelId = "another-model"), updatedAt = original.updatedAt + 1)
+        ) != null)
+        assertTrue(ProjectRunPolicy.validateUpdate(
+            original,
+            original.copy(updatedAt = original.updatedAt - 1)
+        ) != null)
+    }
+
+    @Test fun terminalProjectRunsCannotReceiveAssignments() {
+        val decision = ProjectRunPolicy.assign(
+            run().copy(status = ProjectRunStatus.COMPLETED),
+            AssignmentRequest(primaryCategory = TaskCategory.CODING),
+            listOf(candidate("worker-a"), candidate("worker-b"))
+        ) as AssignmentDecision.Blocked
+        assertEquals("run_not_active", decision.code)
+    }
+
+    @Test fun duplicateCandidateSnapshotsAreRejected() {
+        val decision = ProjectRunPolicy.assign(
+            run(),
+            AssignmentRequest(primaryCategory = TaskCategory.CODING),
+            listOf(candidate("worker-a"), candidate("worker-a"))
+        ) as AssignmentDecision.Invalid
+        assertTrue(decision.reason.contains("duplicate"))
+    }
+
     @Test fun projectRunSnapshotRoundTripsWithoutChangingTheRoster() {
         val original = run(mode = AssignmentMode.HYBRID, priority = AssignmentPriority.QUALITY)
         val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
