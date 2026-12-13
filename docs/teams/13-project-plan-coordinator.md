@@ -22,7 +22,7 @@ Worker IDs, assignment decisions, AntiGem task IDs, fallback permissions, and us
 
 The review screen shows the plan summary, risks, every task, its acceptance check, and dependencies. In Manual mode the user selects a worker for each task. In Hybrid mode the user may lock a worker or leave the task automatic. Automatic mode routes all tasks using the run's priority.
 
-Fallback is disabled unless the user explicitly enables it for a selected/locked task. A locked worker is never silently replaced. Independent peer review is a per-task user choice; when required, AntiGem needs a different eligible Claude/OpenCode worker with at least read access.
+Fallback is disabled unless the user explicitly enables it for a selected/locked task. That fallback is evaluated during plan approval if the selected worker is already unavailable; after the plan is accepted, worker ownership is stable. A later provider outage pauses/requeues the assigned work and does not silently reroute it. Independent peer review is a per-task user choice; when required, AntiGem needs a different eligible Claude/OpenCode worker with at least read access.
 
 Worker provider/model/effort identity comes from the immutable project snapshot. The current implementation uses a generalist capability profile by default (built-in categories plus custom categories); it does not infer skill from a model name. This default is visible in the worker picker. A future capability-profile editor can narrow it per worker.
 
