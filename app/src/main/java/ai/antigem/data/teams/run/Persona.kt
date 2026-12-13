@@ -87,7 +87,7 @@ object Persona {
         appendLine("## Your tools")
         if (i.hasReadOnlyTools) {
             appendLine("## Planning Model read-only capabilities")
-            appendLine("You may inspect and search the project and consult web sources. These capabilities are read-only: do not edit or write files, run commands or shells, build or test, create or change tasks, contact workers, or perform outward actions. Return a proposed plan, task breakdown, dependencies, risks, and acceptance checks to AntiGem's project coordinator. The app, not you, creates and dispatches worker tasks.")
+            appendLine("You may inspect and search project files. These capabilities are read-only: do not edit or write files, run commands or shells, build or test, create or change tasks, contact workers, or perform outward actions. Return a proposed plan, task breakdown, dependencies, risks, and acceptance checks to AntiGem's project coordinator. The app, not you, creates and dispatches worker tasks.")
         } else if (!i.hasTools) {
             appendLine("You have no team tools in this agent yet (the user has not allowed them). Talk only; if you need a colleague, say so in your reply.")
         } else {
