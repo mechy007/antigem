@@ -147,7 +147,11 @@ fun WorkspaceScreen(
     var workspaceError by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(context) { WorkspaceStore.initialize(context) }
+    LaunchedEffect(context) {
+        WorkspaceStore.initialize(context)
+        runCatching { WorkspaceCollaboration.initialize(context) }
+            .onFailure { workspaceError = L.workspace.main.collaborationError(it.message ?: L.workspace.main.storageError) }
+    }
     LaunchedEffect(workspaceError, isActive) {
         val message = workspaceError
         if (isActive && message != null) {
@@ -572,6 +576,9 @@ fun WorkspaceScreen(
                                 },
                                 enabled = eligibleMembers.size >= 2 && !collaboration.isRunning
                             ) { Text(L.workspace.main.runAiReview) }
+                            collaboration.persistenceWarning?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            }
                             if (collaboration.id.isNotBlank()) {
                                 Divider(color = MaterialTheme.colorScheme.outlineVariant)
                                 Text(
