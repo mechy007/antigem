@@ -96,6 +96,29 @@ class ProjectPlanPolicyTest {
         assertTrue(ProjectRunPolicy.validateUpdate(existing, edited)!!.contains("approved project plan is immutable"))
     }
 
+    @Test fun projectCannotBeCompletedWithoutFinalPlanningModelAcceptance() {
+        val acceptedTask = task("one").copy(
+            assignedWorkerId = "worker-a",
+            assignmentSource = "automatic",
+            assignmentReason = "Selected from the eligible project roster.",
+            taskId = ProjectPlanPolicy.stableTaskId("run-no-final-pass", "one")
+        )
+        val run = ProjectRun(
+            id = "run-no-final-pass",
+            objective = "Build feature",
+            planningModel = ProjectModelSnapshot("boss", "CLAUDE", "claude-model"),
+            workers = listOf(
+                ProjectModelSnapshot("worker-a", "CODEX", "codex-model"),
+                ProjectModelSnapshot("worker-b", "DSH", "dsh-model")
+            ),
+            status = ProjectRunStatus.COMPLETED,
+            plan = plan(acceptedTask),
+            planAcceptedAt = 10L,
+            finalAcceptanceSummary = null
+        )
+        assertTrue(ProjectRunPolicy.validateRun(run)!!.contains("final PASS decision"))
+    }
+
     @Test fun approvedPlanAssignmentsMustStayInsideTheCapturedWorkerRoster() {
         val invalidPlan = plan(task("one").copy(assignedWorkerId = "someone-else"))
         val run = ProjectRun(
