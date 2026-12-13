@@ -199,6 +199,10 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
                 backend.teamSetup = claudePlanningSetup(isolated)
                 backend.setPermissionMode("plan")
                 backend.selectConversation(nativeId)
+                val actualModel = backend.currentConversation.value?.modelId.orEmpty()
+                check(actualModel == isolated.model) {
+                    "Saved Claude Planning Model session is using '$actualModel', not the captured model '${isolated.model}'. No substitution was made."
+                }
                 ClaudeSession(backend, nativeId)
             }
             AgentKind.OPENCODE -> {
@@ -211,6 +215,10 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
                 applyOpenCodePlanningAgent(isolated)
                 backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
                 backend.selectConversation(nativeId)
+                val actualModel = backend.currentConversation.value?.modelId.orEmpty()
+                check(actualModel == isolated.model) {
+                    "Saved OpenCode Planning Model session is using '$actualModel', not the captured model '${isolated.model}'. No substitution was made."
+                }
                 OpenCodeSession(backend, nativeId)
             }
             else -> error("The selected provider does not have a verified Planning Model isolation adapter.")
