@@ -146,9 +146,13 @@ object ProjectRunCoordinator {
                 val json = extractJsonObject(outcome.text)
                     ?: error("The Planning Model did not return a JSON plan object.")
                 val proposed = planJson.decodeFromString<ProjectPlan>(json)
-                ProjectPlanPolicy.validate(proposed)?.let { error(it) }
-                val cleanPlan = proposed.copy(tasks = proposed.tasks.map {
-                    it.copy(
+                // Routing and materialization fields belong to AntiGem, never to model output.
+                // Strip them before validation so even forged/empty app-owned values cannot reject a valid proposal.
+                val cleanPlan = proposed.copy(tasks = proposed.tasks.map { task ->
+                    task.copy(
+                        title = task.title.trim(),
+                        brief = task.brief.trim(),
+                        doneWhen = task.doneWhen.trim(),
                         selectedWorkerId = null,
                         fallbackAllowed = false,
                         assignedWorkerId = null,
@@ -157,6 +161,7 @@ object ProjectRunCoordinator {
                         taskId = null
                     )
                 })
+                ProjectPlanPolicy.validate(cleanPlan)?.let { error(it) }
                 val updated = run.copy(
                     plan = cleanPlan,
                     planGeneratedAt = now(),
@@ -527,7 +532,7 @@ object ProjectRunCoordinator {
         appendLine(run.objective)
         appendLine()
         appendLine("USER ACCEPTANCE CRITERIA")
-        run.acceptanceCriteria.forEach { appendLine("- ${it.take(600)}") }
+        run.acceptanceCriteria.forEach { appendLine("- $it") }
         appendLine()
         appendLine("APPROVED PLAN")
         run.plan?.tasks?.forEach { task ->
