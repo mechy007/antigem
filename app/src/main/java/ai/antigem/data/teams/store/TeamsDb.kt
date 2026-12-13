@@ -102,6 +102,10 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             db.execSQL("CREATE TABLE project_runs (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, status TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX project_runs_status ON project_runs(status, updatedAt)")
         }
+        // v9: remember provider-enforced read-only planner/reviewer sessions so the chat-screen setup hook cannot add worker tools.
+        if (oldVersion < 9) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN readOnlyRole TEXT")
+        }
     }
 
     // ------------------------------------------------------------------ sessions
@@ -113,6 +117,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             put("listed", if (s.listed) 1 else 0); put("setupHash", s.setupHash); put("contextTokens", s.contextTokens)
             put("lastLifeSeq", s.lastLifeSeq); put("freshFrom", s.freshFrom); put("freshCount", s.freshCount); put("lastLineSeq", s.lastLineSeq)
             put("archived", if (s.archived) 1 else 0); put("createdAt", s.createdAt); put("lastTurnAt", s.lastTurnAt)
+            put("readOnlyRole", s.readOnlyRole)
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -161,7 +166,8 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         nativeChatId = c.str("nativeChatId"), place = c.str("place"), chatId = c.strOrNull("chatId"), taskId = c.strOrNull("taskId"),
         title = c.str("title"), listed = c.int("listed") == 1, setupHash = c.str("setupHash"), contextTokens = c.long("contextTokens"),
         lastLifeSeq = c.long("lastLifeSeq"), freshFrom = c.strOrNull("freshFrom"), freshCount = c.int("freshCount"), lastLineSeq = c.long("lastLineSeq"),
-        archived = c.int("archived") == 1, createdAt = c.long("createdAt"), lastTurnAt = c.long("lastTurnAt")
+        archived = c.int("archived") == 1, createdAt = c.long("createdAt"), lastTurnAt = c.long("lastTurnAt"),
+        readOnlyRole = c.strOrNull("readOnlyRole")
     )
 
     // ------------------------------------------------------------------ chats and lines (docs/teams/03-conversations.md)
@@ -614,7 +620,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     private fun Cursor.long(col: String): Long = getLong(getColumnIndexOrThrow(col))
 
     companion object {
-        const val VERSION = 8
+        const val VERSION = 9
 
         val SCHEMA_V1 = listOf(
             """CREATE TABLE chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, memberIds TEXT NOT NULL, hostId TEXT,
@@ -631,7 +637,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
                 place TEXT NOT NULL, chatId TEXT, taskId TEXT, title TEXT, listed INTEGER NOT NULL DEFAULT 0,
                 lastLineSeq INTEGER NOT NULL DEFAULT 0, lastLifeSeq INTEGER NOT NULL DEFAULT 0, setupHash TEXT,
                 contextTokens INTEGER NOT NULL DEFAULT 0, freshFrom TEXT, freshCount INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastTurnAt INTEGER NOT NULL DEFAULT 0)""",
+                archived INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastTurnAt INTEGER NOT NULL DEFAULT 0, readOnlyRole TEXT)""",
             "CREATE INDEX sessions_member ON sessions(memberId)",
             "CREATE UNIQUE INDEX sessions_native ON sessions(nativeChatId)",
             """CREATE TABLE turns (id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, memberId TEXT NOT NULL, startedAt INTEGER NOT NULL,
