@@ -528,7 +528,8 @@ object TeamCore {
         work: Boolean = false,
         modelOverride: String? = null,
         effortOverride: String? = null,
-        planningOnly: Boolean = false
+        planningOnly: Boolean = false,
+        readOnlyRole: String = "planning"
     ): EngineRunner.Setup {
         val shared = engine.sharedTools(m.agentKind)
         val token = TeamSecret.token(sessionId)
@@ -544,6 +545,7 @@ object TeamCore {
             roster = _members.value,
             hasTools = !planningOnly && (!shared || globalAllowed(m.agentKind)),
             hasReadOnlyTools = planningOnly,
+            readOnlyRole = readOnlyRole,
             meToken = if (shared && !planningOnly) token else null,
             stats = _members.value.filter { it.id != m.id }.mapNotNull { o -> ai.antigem.data.teams.growth.Growth.statsLine(m.id, o.id)?.let { o.id to it } }.toMap()
         ))
@@ -565,6 +567,13 @@ object TeamCore {
         sessionId: String,
         health: MemberHealth.Status
     ): EngineRunner.Setup = setupFor(m, sessionId, health, planningOnly = true)
+
+    /** Build an independent project peer-review session with no Team MCP tools or execution access. */
+    internal fun reviewSetupFor(
+        m: Member,
+        sessionId: String,
+        health: MemberHealth.Status
+    ): EngineRunner.Setup = setupFor(m, sessionId, health, work = true, planningOnly = true, readOnlyRole = "review")
 
     internal fun globalAllowed(agent: AgentKind) = files.readCompany().globalTools[agent.name] == "allowed"
 
