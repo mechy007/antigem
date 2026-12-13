@@ -172,7 +172,8 @@ object ProjectRunCoordinator {
     suspend fun approvePlan(
         runId: String,
         userAssignments: Map<String, String?> = emptyMap(),
-        fallbackTaskIds: Set<String> = emptySet()
+        fallbackTaskIds: Set<String> = emptySet(),
+        reviewTaskIds: Set<String>? = null
     ): Result<ProjectRun> {
         return try {
             Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
@@ -194,7 +195,8 @@ object ProjectRunCoordinator {
                     }
                     task.copy(
                         selectedWorkerId = selected,
-                        fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed
+                        fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed,
+                        requiresReview = reviewTaskIds?.let { task.id in it } ?: task.requiresReview
                     )
                 })
                 val planRun = run.copy(plan = assignedPlan, status = ProjectRunStatus.READY, updatedAt = now())
