@@ -401,13 +401,14 @@ object ProjectRunCoordinator {
                 val setup = TeamCore.planningSetupFor(boss, sessionId, health).let { base ->
                     if (workspaceFolder != null) base.copy(folder = workspaceFolder) else base
                 }
-                val savedRow = TeamCore.db.session(sessionId) ?: error("The Planning Model session record is missing.")
+                var savedRow = TeamCore.db.session(sessionId) ?: error("The Planning Model session record is missing.")
                 check(savedRow.place == Place.HELPER && savedRow.memberId == boss.id && savedRow.agent == agent) {
                     "The saved Planning Model session metadata does not match this project run."
                 }
                 val needsSecureReattach = savedRow.readOnlyRole != "planning"
                 if (needsSecureReattach) {
-                    TeamCore.db.putSession(savedRow.copy(readOnlyRole = "planning", setupHash = setup.key))
+                    savedRow = savedRow.copy(readOnlyRole = "planning", setupHash = setup.key)
+                    TeamCore.db.putSession(savedRow)
                     TeamCore.live.remove(sessionId)?.let { previous ->
                         runCatching { previous.stop() }
                         previous.release()
