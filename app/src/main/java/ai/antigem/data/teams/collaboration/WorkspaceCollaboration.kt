@@ -4,6 +4,12 @@ import ai.antigem.data.teams.Access
 import ai.antigem.data.teams.Member
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.TeamTurns
+import android.content.Context
+import android.util.AtomicFile
+import android.util.Log
+import java.io.File
+import java.io.IOException
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -14,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -167,6 +174,7 @@ object WorkspaceCollaboration {
             participantIds = distinctIds,
             startedAt = System.currentTimeMillis()
         )
+        persistSnapshot()
 
         val analyses = selected.mapInParallel { member ->
             invoke(
@@ -176,6 +184,7 @@ object WorkspaceCollaboration {
             )
         }
         _state.value = _state.value.copy(analyses = analyses)
+        persistSnapshot()
 
         val successfulAnalyses = analyses.filter { it.status == "done" && it.text.isNotBlank() }
         if (successfulAnalyses.size < 2) {
@@ -185,10 +194,12 @@ object WorkspaceCollaboration {
         }
 
         _state.value = _state.value.copy(phase = "peer_review")
+        persistSnapshot()
         val reviews = successfulAnalyses.mapInParallel { reviewer ->
             asyncResult(reviewer, selected, successfulAnalyses, brief)
         }
         _state.value = _state.value.copy(reviews = reviews)
+        persistSnapshot()
 
         val successfulReviews = reviews.filter { it.status == "done" && it.text.isNotBlank() }
         if (successfulReviews.isEmpty()) {
@@ -199,6 +210,7 @@ object WorkspaceCollaboration {
 
         val lead = selected.firstOrNull { it.id == successfulAnalyses.first().memberId } ?: selected.first()
         _state.value = _state.value.copy(phase = "arbitration")
+        persistSnapshot()
         val decisionPrompt = arbitrationPrompt(brief, successfulAnalyses, successfulReviews)
         val decision = invoke(lead, decisionPrompt, newTopic = false)
         _state.value = _state.value.copy(
@@ -207,6 +219,7 @@ object WorkspaceCollaboration {
             error = decision.error ?: if (decision.text.isBlank()) "The arbitration agent returned no decision." else null,
             completedAt = System.currentTimeMillis()
         )
+        persistSnapshot()
         _state.value
     }
 
@@ -278,6 +291,7 @@ object WorkspaceCollaboration {
             error = message,
             completedAt = System.currentTimeMillis()
         )
+        persistSnapshot()
         return _state.value
     }
 
