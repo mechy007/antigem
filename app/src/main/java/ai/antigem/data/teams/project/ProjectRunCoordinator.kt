@@ -266,7 +266,7 @@ object ProjectRunCoordinator {
                                 secondaryCategories = task.secondaryCategories,
                                 customCategoryName = task.customCategoryName,
                                 assignmentMode = run.assignmentMode,
-                                assignmentLocked = run.assignmentMode == AssignmentMode.HYBRID && task.selectedWorkerId != null,
+                                assignmentLocked = run.assignmentMode == AssignmentMode.HYBRID && decision.source == "hybrid_locked",
                                 fallbackAllowed = task.fallbackAllowed,
                                 assignmentSource = decision.source,
                                 assignmentReason = decision.reason,
