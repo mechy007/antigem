@@ -59,15 +59,15 @@ type crewChange struct {
 
 // handleCrew: GET the stored crew agents and servers; POST a crewChange (the config is rewritten and reloaded).
 func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
-	m.provMu.Lock()
-	doc, err := m.loadCrew()
-	m.provMu.Unlock()
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
-		return
-	}
 	switch r.Method {
 	case http.MethodGet:
+		m.crewMu.Lock()
+		doc, err := m.loadCrew()
+		m.crewMu.Unlock()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "agents": doc.Agents, "servers": doc.Servers, "deny": doc.Deny})
 		return
 	case http.MethodPost:
@@ -75,9 +75,20 @@ func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "method not allowed"})
 		return
 	}
+
 	var ch crewChange
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&ch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid JSON"})
+		return
+	}
+
+	// Serialize the complete read/modify/write/reload sequence. writeConfig uses
+	// provMu, so this separate lock avoids both lost updates and recursive locking.
+	m.crewMu.Lock()
+	defer m.crewMu.Unlock()
+	doc, err := m.loadCrew()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
 		return
 	}
 	for id, raw := range ch.Agents {
@@ -105,17 +116,16 @@ func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
 	if ch.Deny != nil {
 		doc.Deny = *ch.Deny
 	}
-	m.provMu.Lock()
-	err = writePrivate(m.crewPath(), doc)
-	m.provMu.Unlock()
-	if err == nil {
+	if err = writePrivate(m.crewPath(), doc); err == nil {
 		err = m.writeConfig()
+	}
+	if err == nil {
+		err = m.reload(r.Context())
 	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
 		return
 	}
-	m.reloadQuietly(r.Context())
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 }
 
