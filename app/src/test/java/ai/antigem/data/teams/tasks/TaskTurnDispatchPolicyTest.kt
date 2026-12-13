@@ -26,6 +26,13 @@ class TaskTurnDispatchPolicyTest {
     }
 
     @Test
+    fun assignmentRevisionAlwaysAdvancesEvenWithinTheSameMillisecond() {
+        assertTrue(TaskEngine.nextAssignmentRevision(null, 100L) == 100L)
+        assertTrue(TaskEngine.nextAssignmentRevision(100L, 100L) == 101L)
+        assertTrue(TaskEngine.nextAssignmentRevision(101L, 99L) == 102L)
+    }
+
+    @Test
     fun manualPendingPlaceholderCanOnlyBeConfirmedByUserForSameOwner() {
         assertTrue(
             TaskEngine.isManualPlaceholderConfirmation(
