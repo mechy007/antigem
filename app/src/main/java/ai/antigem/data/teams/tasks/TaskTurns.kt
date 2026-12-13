@@ -202,36 +202,69 @@ object TaskTurns {
             return if (shouldRedispatch(t.status, t.settled)) RunResult.REDISPATCH else RunResult.NONE
         }
         val claimedAssignmentRevision = t.assignmentUpdatedAt
+        val claimedStatus = t.status
         if (TaskEngine.turnsInRoot(t.rootId) >= TaskEngine.MAX_TURNS_PER_ROOT) {
-            TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
-            return RunResult.NONE
-        }
-        val context = sessionFor(m, t, work = true).getOrElse { failure ->
-            // Session startup can race with reassignment. Never let the old owner report a setup
-            // failure against its stale task snapshot or overwrite the newly accepted assignment.
-            val latest = c.db.task(t.id) ?: return RunResult.NONE
-            if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latest.owner, latest.assignmentUpdatedAt, latest.settled)) {
-                TaskEngine.refreshCards(latest)
+            val failed = c.db.transaction {
+                val current = c.db.task(t.id) ?: return@transaction false
+                if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, current.owner, current.assignmentUpdatedAt, current.settled) ||
+                    current.status != claimedStatus
+                ) return@transaction false
+                TaskEngine.failed(current, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
+            }
+            if (!failed) {
+                val latest = c.db.task(t.id) ?: return RunResult.NONE
                 return if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
             }
-            val reason = failure.message ?: "The worker session could not be opened."
-            if (latest.projectRunId != null) {
-                TaskEngine.ask(latest, "The project's captured Working Model could not be started: $reason", blocked = true)
-            } else {
-                TaskEngine.update(latest.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
-            }
             return RunResult.NONE
         }
+
+        val context = sessionFor(m, t, work = true).getOrElse { failure ->
+            // Session startup can race with reassignment or cancellation. Check and update under
+            // the same SQLite transaction so an old worker never overwrites the accepted owner/status.
+            return c.db.transaction {
+                val latest = c.db.task(t.id) ?: return@transaction RunResult.NONE
+                if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latest.owner, latest.assignmentUpdatedAt, latest.settled) ||
+                    latest.status != claimedStatus
+                ) {
+                    return@transaction if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
+                }
+                val reason = failure.message ?: "The worker session could not be opened."
+                val updated = if (latest.projectRunId != null) {
+                    TaskEngine.ask(latest, "The project's captured Working Model could not be started: $reason", blocked = true)
+                } else {
+                    TaskEngine.update(latest.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
+                }
+                if (updated) RunResult.NONE else {
+                    val current = c.db.task(t.id)
+                    if (current != null && shouldRedispatch(current.status, current.settled)) RunResult.REDISPATCH else RunResult.NONE
+                }
+            }
+        }
+
         val row = context.row
         val session = context.session
-        val currentClaim = c.db.task(t.id) ?: return RunResult.NONE
-        if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, currentClaim.owner, currentClaim.assignmentUpdatedAt, currentClaim.settled)) {
-            TaskEngine.refreshCards(currentClaim)
-            return if (shouldRedispatch(currentClaim.status, currentClaim.settled)) RunResult.REDISPATCH else RunResult.NONE
+        // Claim atomically immediately before the provider turn. A reassignment cannot slip
+        // between the read and the DOING write; any later action uses this immutable revision.
+        val claimed = c.db.transaction {
+            val current = c.db.task(t.id) ?: return@transaction null
+            if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, current.owner, current.assignmentUpdatedAt, current.settled) ||
+                current.status != claimedStatus
+            ) return@transaction null
+            current.copy(
+                status = TaskStatus.DOING,
+                sessionId = row.id,
+                attempts = current.attempts + 1,
+                startedAt = current.startedAt ?: System.currentTimeMillis(),
+                note = "${m.name} is working on it"
+            ).also { c.db.putTask(it) }
         }
-        t = currentClaim.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = currentClaim.attempts + 1, startedAt = currentClaim.startedAt ?: System.currentTimeMillis(),
-            note = "${m.name} is working on it")
-        TaskEngine.update(t)
+        if (claimed == null) {
+            val latest = c.db.task(t.id) ?: return RunResult.NONE
+            return if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
+        }
+        t = claimed
+        TaskEngine.refreshCards(t)
+
         val first = row.lastTurnAt == 0L
         val notes = buildString {
             if (row.setupHash.isBlank()) {
@@ -271,37 +304,69 @@ object TaskTurns {
             providerId = context.member.agentKind.name
         )
         val evidence = evidenceOf(msgs)
-        c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
-            lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
-        val latestClaim = c.db.task(t.id) ?: return RunResult.NONE
-        if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latestClaim.owner, latestClaim.assignmentUpdatedAt, latestClaim.settled)) {
-            TaskEngine.refreshCards(latestClaim)
-            return if (shouldRedispatch(latestClaim.status, latestClaim.settled)) RunResult.REDISPATCH else RunResult.NONE
-        }
-        t = latestClaim
-        if (evidence.isNotBlank()) t = t.copy(evidence = evidence)
-        c.db.putTask(t)
-        c.db.addLife(m.id, "task #${t.num} \"${t.title.take(40)}\"", "status ${TaskEngine.statusWord(t.status)}" +
-            (if (evidence.isNotBlank()) " · $evidence" else "") + (if (out.text.isNotBlank()) " · you said: \"${out.text.take(160)}\"" else ""), sessionId = row.id)
-        var retryRequested = false
-        when {
-            // the member settled it with team_task (finish / ask / block) during the turn
-            t.status != TaskStatus.DOING -> TaskEngine.refreshCards(t)
-            // it handed parts out: it waits for their report
-            c.db.tasks("parent = ?", arrayOf(t.id)).any { !it.settled } -> TaskEngine.update(t.copy(status = TaskStatus.WAITING, note = "waiting on colleagues"))
-            // news arrived while it worked (a report, an answer): it reads them before the task can close
-            c.db.pendingLetters().any { l -> l.to == m.id && l.taskId == t.id && letters.none { it.id == l.id } } ->
-                TaskEngine.update(t.copy(status = TaskStatus.WAITING, note = "reading new reports"))
-            out.status == "done" && out.text.isNotBlank() -> TaskEngine.ownerFinished(t, out.text.removePrefix("[${m.name}]").trim())
-            t.attempts < 2 -> {
-                // a cut turn runs once more (never after an outward action: Phase 4's broker marks those)
-                TaskEngine.update(t.copy(status = TaskStatus.TODO, note = "retrying after: ${out.error?.take(80) ?: out.status}"))
-                TaskEngine.dispatchIfReady(c.db.task(t.id)!!)
-                retryRequested = true
+        c.db.putSession(row.copy(
+            setupHash = context.setup.key,
+            lastTurnAt = out.endedAt,
+            lastLifeSeq = c.db.lastLifeSeq(m.id),
+            contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens
+        ))
+
+        // Re-read, validate owner + assignment revision + live status, and commit evidence and
+        // the resulting state transition as one SQLite transaction. Provider work never runs
+        // while this transaction is held.
+        val result = c.db.transaction {
+            val latest = c.db.task(t.id) ?: return@transaction RunResult.NONE
+            if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latest.owner, latest.assignmentUpdatedAt, latest.settled) ||
+                latest.status != TaskStatus.DOING
+            ) {
+                return@transaction if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
             }
-            else -> TaskEngine.failed(t, out.error ?: "no answer (${out.status})")
+            var current = if (evidence.isNotBlank()) latest.copy(evidence = evidence) else latest
+            c.db.putTask(current)
+            c.db.addLife(
+                m.id,
+                "task #${current.num} \"${current.title.take(40)}\"",
+                "status ${TaskEngine.statusWord(current.status)}" +
+                    (if (evidence.isNotBlank()) " · $evidence" else "") +
+                    (if (out.text.isNotBlank()) " · you said: \"${out.text.take(160)}\"" else ""),
+                sessionId = row.id
+            )
+
+            when {
+                // The member settled it with team_task (finish / ask / block) during the turn.
+                current.status != TaskStatus.DOING -> TaskEngine.refreshCards(current).let { RunResult.NONE }
+                // It handed parts out: it waits for their report.
+                c.db.tasks("parent = ?", arrayOf(current.id)).any { !it.settled } -> {
+                    if (TaskEngine.update(current.copy(status = TaskStatus.WAITING, note = "waiting on colleagues"))) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+                // News arrived while it worked (a report, an answer): read it before closing.
+                c.db.pendingLetters().any { letter ->
+                    letter.to == m.id && letter.taskId == current.id && letters.none { it.id == letter.id }
+                } -> {
+                    if (TaskEngine.update(current.copy(status = TaskStatus.WAITING, note = "reading new reports"))) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+                out.status == "done" && out.text.isNotBlank() -> {
+                    if (TaskEngine.ownerFinished(current, out.text.removePrefix("[${m.name}]").trim())) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+                current.attempts < 2 -> {
+                    if (TaskEngine.update(current.copy(
+                        status = TaskStatus.TODO,
+                        note = "retrying after: ${out.error?.take(80) ?: out.status}"
+                    ))) {
+                        TaskEngine.dispatchIfReady(c.db.task(current.id)!!)
+                        RunResult.RETRY
+                    } else RunResult.REDISPATCH
+                }
+                else -> {
+                    if (TaskEngine.failed(current, out.error ?: "no answer (${out.status})")) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+            }
         }
-        return if (retryRequested) RunResult.RETRY else RunResult.NONE
+        return result
     }
 
     private suspend fun reviewTurn(m: Member, t: TeamTask) {
