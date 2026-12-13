@@ -30,6 +30,8 @@ object ProjectRunStatus {
     const val FAILED = "failed"
     const val CANCELLED = "cancelled"
     val ACTIVE = setOf(PLANNING, READY, RUNNING, REVIEW, VERIFYING, WAITING_FOR_USER, BLOCKED)
+    /** Only these states may enqueue fresh worker tasks. */
+    val ACCEPTS_TASKS = setOf(PLANNING, READY, RUNNING)
 }
 
 /** Stable task-routing identifiers. Display strings belong in the Android localization catalogue. */
@@ -200,8 +202,8 @@ object ProjectRunPolicy {
         candidates: List<WorkerCandidate>
     ): AssignmentDecision {
         validateRun(run)?.let { return AssignmentDecision.Invalid(it) }
-        if (run.status !in ProjectRunStatus.ACTIVE) {
-            return AssignmentDecision.Blocked("run_not_active", "This project run is not accepting new task assignments.")
+        if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) {
+            return AssignmentDecision.Blocked("run_not_accepting_tasks", "This project run is paused, blocked, verifying, waiting for the user, or already finished.")
         }
         if (candidates.map { it.memberId }.distinct().size != candidates.size) {
             return AssignmentDecision.Invalid("The worker candidate snapshot contains duplicate member IDs.")
@@ -229,13 +231,24 @@ object ProjectRunPolicy {
 
         val roster = run.workerMemberIds.toSet()
         val byId = candidates.filter { it.memberId in roster }.associateBy { it.memberId }
+        // Categories are required capabilities, not decorative labels. Custom categories use a stable custom:<slug> capability.
+        val requiredCapabilities = buildSet {
+            addAll(request.requiredCapabilities)
+            add(request.primaryCategory)
+            addAll(request.secondaryCategories)
+            if (request.primaryCategory == TaskCategory.CUSTOM) {
+                val slug = request.customCategoryName.orEmpty().trim().lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                add("custom:" + slug)
+            }
+        }
         val eligible = run.workers.mapNotNull { byId[it.memberId] }.filter { candidate ->
             candidate.healthy &&
                 candidate.available &&
                 !candidate.paused &&
                 candidate.quotaAvailable &&
                 candidate.permissionAllowed &&
-                candidate.capabilities.containsAll(request.requiredCapabilities) &&
+                candidate.capabilities.containsAll(requiredCapabilities) &&
                 candidate.executionTargets.containsAll(request.requiredTargets)
         }
         val eligibleIds = eligible.map { it.memberId }.toSet()
