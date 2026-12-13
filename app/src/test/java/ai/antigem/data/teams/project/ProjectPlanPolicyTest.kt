@@ -145,10 +145,14 @@ class ProjectPlanPolicyTest {
                 ProjectModelSnapshot("worker-b", "DSH", "dsh-model")
             ),
             status = ProjectRunStatus.RUNNING,
-            plan = plan(task("one").copy(assignedWorkerId = "worker-a")),
+            plan = plan(task("one").copy(
+                assignedWorkerId = "worker-a",
+                assignmentSource = "automatic",
+                assignmentReason = "Selected from the eligible project roster."
+            )),
             planAcceptedAt = 10L
         )
-        assertTrue(ProjectRunPolicy.validateRun(incomplete)!!.contains("complete app-generated task and routing snapshot"))
+        assertTrue(ProjectRunPolicy.validateRun(incomplete)!!.contains("complete worker routing and materialization snapshot"))
     }
 
     @Test fun stableTaskIdsAreDeterministicAndRunScoped() {
