@@ -194,8 +194,11 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
             t.projectRunId == null -> null
             else -> TeamCore.db.projectRun(t.projectRunId)?.workerMemberIds?.toSet().orEmpty()
         }
+        val confirmsManualPlaceholder = t.projectRunId != null &&
+            t.assignmentMode == ai.antigem.data.teams.project.AssignmentMode.MANUAL &&
+            t.assignmentSource == "manual_pending_user"
         val assignable = members.filter { member ->
-            member.id != t.owner &&
+            (member.id != t.owner || confirmsManualPlaceholder) &&
                 member.id != t.reviewer &&
                 (runWorkers == null || member.id in runWorkers)
         }
