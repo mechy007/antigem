@@ -17,6 +17,15 @@ class TaskTurnDispatchPolicyTest {
     }
 
     @Test
+    fun assignmentRevisionRejectsStaleOwnersIncludingAtoBtoA() {
+        assertTrue(TaskTurns.ownsCurrentClaim("worker-a", 1L, "worker-a", 1L, settled = false))
+        assertFalse(TaskTurns.ownsCurrentClaim("worker-a", 1L, "worker-b", 2L, settled = false))
+        // The owner is A again, but the revision changed twice; the old A turn is stale.
+        assertFalse(TaskTurns.ownsCurrentClaim("worker-a", 1L, "worker-a", 3L, settled = false))
+        assertFalse(TaskTurns.ownsCurrentClaim("worker-a", 1L, "worker-a", 1L, settled = true))
+    }
+
+    @Test
     fun manualPendingPlaceholderCanOnlyBeConfirmedByUserForSameOwner() {
         assertTrue(
             TaskEngine.isManualPlaceholderConfirmation(
