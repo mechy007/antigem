@@ -59,8 +59,7 @@ func TestCrewArgsWriteFilesAndFlags(t *testing.T) {
 	}
 }
 
-
- // A Planning Model must have neither built-in tools nor inherited user MCP servers.
+// A Planning Model must have neither built-in tools nor inherited user MCP servers.
 func TestPlanningCrewArgsDisableAllToolsAndUserMcp(t *testing.T) {
 	home := t.TempDir()
 	m := NewManager(home, home, "")
@@ -86,12 +85,12 @@ func TestPlanningCrewArgsDisableAllToolsAndUserMcp(t *testing.T) {
 	if toolsAt < 0 || toolsAt+1 >= len(args) || args[toolsAt+1] != "" {
 		t.Fatalf("empty builtin tool set was not passed to Claude CLI: %q", args)
 	}
-	if !containsArg(args, "--strict-mcp-config") {
+	if !planningHasArg(args, "--strict-mcp-config") {
 		t.Fatalf("strict MCP isolation was not enabled: %q", args)
 	}
 }
 
-func containsArg(args []string, want string) bool {
+func planningHasArg(args []string, want string) bool {
 	for _, arg := range args {
 		if arg == want {
 			return true
