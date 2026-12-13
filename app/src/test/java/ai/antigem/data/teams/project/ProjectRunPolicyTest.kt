@@ -57,6 +57,14 @@ class ProjectRunPolicyTest {
         ) != null)
     }
 
+    @Test fun completedProjectRunIsImmutable() {
+        val completed = run().copy(status = ProjectRunStatus.COMPLETED)
+        assertTrue(ProjectRunPolicy.validateUpdate(
+            completed,
+            completed.copy(objective = "A different objective", updatedAt = completed.updatedAt + 1)
+        ) != null)
+    }
+
     @Test fun terminalProjectRunsCannotBeReopened() {
         val completed = run().copy(status = ProjectRunStatus.COMPLETED)
         assertTrue(ProjectRunPolicy.validateUpdate(completed, completed.copy(status = ProjectRunStatus.RUNNING, updatedAt = completed.updatedAt + 1)) != null)
