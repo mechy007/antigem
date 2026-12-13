@@ -162,6 +162,7 @@ object Scheduler {
             first.chatId?.let { runningChat[m.id] = it }
             running[m.id] = c.scope.launch {
                 val retryTaskIds = linkedSetOf<String>()
+                val redispatchTaskIds = linkedSetOf<String>()
                 try {
                     // a DM answer takes the member's lock itself (TeamTurns.answerInDm)
                     val dmAnswer = first.taskId == null && first.chatId == null && c.db.session(first.replyToSession.orEmpty())?.chatId == null
@@ -174,8 +175,10 @@ object Scheduler {
                                 .groupBy { it.taskId!! }
                                 .forEach { (taskId, taskLetters) ->
                                     try {
-                                        if (ai.antigem.data.teams.tasks.TaskTurns.run(m, taskLetters)) {
-                                            retryTaskIds += taskId
+                                        when (ai.antigem.data.teams.tasks.TaskTurns.run(m, taskLetters)) {
+                                            ai.antigem.data.teams.tasks.TaskTurns.RunResult.RETRY -> retryTaskIds += taskId
+                                            ai.antigem.data.teams.tasks.TaskTurns.RunResult.REDISPATCH -> redispatchTaskIds += taskId
+                                            ai.antigem.data.teams.tasks.TaskTurns.RunResult.NONE -> Unit
                                         }
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
@@ -189,12 +192,19 @@ object Scheduler {
                 } catch (t: Throwable) {
                     Log.w(TAG, "turn of ${m.name}: ${t.message}")
                 } finally {
-                    c.db.markDelivered(batch.map { it.id })
-                    // Acknowledge the consumed batch first, then enqueue only an explicit owner-turn retry.
-                    // An ordinary TODO task with an unavailable model must not spin forever.
-                    retryTaskIds.forEach { taskId ->
-                        c.db.task(taskId)?.takeIf { it.status == ai.antigem.data.teams.TaskStatus.TODO }
-                            ?.let { ai.antigem.data.teams.tasks.TaskEngine.dispatchIfReady(it) }
+                    try {
+                        c.db.markDelivered(batch.map { it.id })
+                    } catch (failure: Exception) {
+                        Log.w(TAG, "could not acknowledge task batch for ${m.name}: ${failure.message}")
+                    }
+                    // Redispatch a TODO task when the old owner turn discovered a superseded assignment
+                    // (including A→B→A). Retry only when the owner turn explicitly requested another attempt.
+                    // dispatchIfReady atomically deduplicates pending start letters by task and owner.
+                    (retryTaskIds + redispatchTaskIds).forEach { taskId ->
+                        runCatching {
+                            c.db.task(taskId)?.takeIf { it.status == ai.antigem.data.teams.TaskStatus.TODO }
+                                ?.let { ai.antigem.data.teams.tasks.TaskEngine.dispatchIfReady(it) }
+                        }.onFailure { failure -> Log.w(TAG, "could not redispatch task $taskId: ${failure.message}") }
                     }
                     running.remove(m.id)
                     runningChat.remove(m.id)
