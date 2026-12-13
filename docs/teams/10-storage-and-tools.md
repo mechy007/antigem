@@ -45,7 +45,7 @@ Markdown go through one helper (temp file + rename) and are journaled in `growth
 | `usage` | turnId, memberId, place, tokensIn, tokensOut, tokensCached, cost, at |
 | `allow` | memberId, key (command prefix / tool), createdAt |
 
-Schema versioned in `company.json`; migrations are code, tested offline.
+SQLite schema is versioned by `TeamsDb.VERSION`; JSON files carry their own schema markers. Migrations are forward code changes and must be tested offline.
 
 ## `team_mcp`: the 7 tools
 
