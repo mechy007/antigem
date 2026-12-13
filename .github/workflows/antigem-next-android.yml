@@ -21,6 +21,7 @@ on:
   pull_request:
     branches:
       - antigem-next
+      - feat/project-planning-isolation
     paths:
       - "app/**"
       - "rust/**"
