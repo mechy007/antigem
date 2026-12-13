@@ -436,7 +436,8 @@ object ProjectRunCoordinator {
                         run.copy(
                             status = ProjectRunStatus.COMPLETED,
                             completedAt = now(),
-                            planningError = "Final acceptance: ${decision.summary}",
+                            planningError = null,
+                            finalAcceptanceSummary = decision.summary,
                             updatedAt = now()
                         )
                     }
@@ -445,7 +446,8 @@ object ProjectRunCoordinator {
                         run.copy(
                             status = ProjectRunStatus.WAITING_FOR_USER,
                             completedAt = null,
-                            planningError = (decision.summary + "\\n" + decision.issues.joinToString("\\n") { "• $it" }).take(2_000),
+                            planningError = decision.issues.joinToString("\\n") { "• $it" }.take(2_000),
+                            finalAcceptanceSummary = decision.summary,
                             updatedAt = now()
                         )
                     }
