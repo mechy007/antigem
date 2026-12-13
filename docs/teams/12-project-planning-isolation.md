@@ -6,7 +6,7 @@ The Planning Model is the single boss for a project run. It proposes and evaluat
 
 Only providers with a verified per-session no-execution-tools control are currently accepted as the Planning Model:
 
-- **Claude**: the Planning Model session is started with an local read/search tool allowlist, an empty MCP server map, strict MCP configuration, and only the local `Read`, `Grep`, and `Glob` tools, and Claude's `plan` permission mode. The bridge translates this into `--tools "Read,Grep,Glob"` and `--strict-mcp-config`. No `team` MCP endpoint or token is attached.
+- **Claude**: the Planning Model session is started with a local read/search tool allowlist, an empty MCP server map, strict MCP configuration, and Claude's `plan` permission mode. Only `Read`, `Grep`, and `Glob` are enabled. The bridge translates this into `--tools "Read,Grep,Glob"` and `--strict-mcp-config`. No `team` MCP endpoint or token is attached.
 - **OpenCode**: the Planning Model gets a dedicated hidden `crew-plan-…` agent with a wildcard deny-all permission rule followed only by `read`, `glob`, and `grep` allow rules. The planning agent does not register AntiGem's shared MCP server.
 
 The following providers are intentionally rejected for the boss role until an equivalent per-session boundary is verified:
