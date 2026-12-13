@@ -164,11 +164,17 @@ object TaskTurns {
                     c.db.putSession(it)
                     c.refreshHidden()
                 }
-                existing.readOnlyRole != desiredReadOnlyRole -> existing.copy(
-                    agent = sessionMember.agentKind,
-                    readOnlyRole = desiredReadOnlyRole,
-                    setupHash = setup2.key
-                ).also { c.db.putSession(it) }
+                existing.readOnlyRole != desiredReadOnlyRole ||
+                    existing.agent != sessionMember.agentKind || existing.nativeChatId != session.nativeId ->
+                    existing.copy(
+                        agent = sessionMember.agentKind,
+                        nativeChatId = session.nativeId,
+                        readOnlyRole = desiredReadOnlyRole,
+                        setupHash = setup2.key
+                    ).also {
+                        c.db.putSession(it)
+                        c.refreshHidden()
+                    }
                 else -> existing
             }
             c.live[sid] = session
