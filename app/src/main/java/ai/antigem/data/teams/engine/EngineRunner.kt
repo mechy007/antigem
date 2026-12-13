@@ -15,6 +15,7 @@ import ai.antigem.data.agent.dsh.DshChatBackend
 import ai.antigem.data.agent.dsh.DshMcpServer
 import ai.antigem.data.agent.opencode.OpenCodeBridgeClient
 import ai.antigem.data.agent.opencode.OpenCodeChatBackend
+import ai.antigem.data.agent.opencode.OpenCodeState
 import ai.antigem.data.remote.AgyHubClient
 import ai.antigem.data.remote.AndroidLocalBridgeServer
 import ai.antigem.data.remote.LocalServerAuth
@@ -23,6 +24,8 @@ import ai.antigem.domain.model.AgentKind
 import ai.antigem.ui.chat.ChatViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -153,32 +156,38 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         return when (agent) {
             AgentKind.CLAUDE -> {
                 val backend = newClaude()
-                backend.startNewChat()
-                delay(150)
-                val id = backend.currentConversation.value?.id ?: error("Could not create the isolated Claude Planning Model chat.")
-                isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
-                backend.selectModel(isolated.model)
-                isolated.effort.takeIf { it.isNotBlank() }?.let { backend.setEffort(it) }
-                backend.setPermissionMode("plan")
-                backend.teamSetup = claudePlanningSetup(isolated)
-                ClaudeSession(backend, id)
+                try {
+                    backend.teamSetup = claudePlanningSetup(isolated)
+                    backend.startNewChat()
+                    val id = backend.currentConversation.value?.id
+                        ?: error("Could not create the isolated Claude Planning Model chat.")
+                    isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
+                    backend.selectModel(isolated.model)
+                    backend.setEffort(isolated.effort.takeIf { it.isNotBlank() })
+                    // startNewChat applies defaults and resets modeTouched; set plan mode afterwards.
+                    backend.setPermissionMode("plan")
+                    ClaudeSession(backend, id)
+                } catch (failure: Throwable) {
+                    runCatching { backend.stop() }
+                    throw failure
+                }
             }
             AgentKind.OPENCODE -> {
                 val backend = newOpenCode()
-                if (backend.state.value.isBlocking) backend.refreshStatus()
-                if (backend.state.value.isBlocking) {
-                    backend.stop()
-                    error("OpenCode is not available for the isolated Planning Model session: ${backend.state.value.label}")
+                try {
+                    awaitOpenCodeReady(backend)
+                    applyOpenCodePlanningAgent(isolated)
+                    backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
+                    backend.startNewChat()
+                    val id = backend.currentConversation.value?.id
+                        ?: error("Could not create the isolated OpenCode Planning Model chat.")
+                    isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
+                    backend.selectModel(isolated.model)
+                    OpenCodeSession(backend, id)
+                } catch (failure: Throwable) {
+                    runCatching { backend.stop() }
+                    throw failure
                 }
-                applyOpenCodePlanningAgent(isolated)
-                backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
-                backend.startNewChat()
-                delay(150)
-                val id = backend.currentConversation.value?.id
-                    ?: run { backend.stop(); error("Could not create the isolated OpenCode Planning Model chat.") }
-                isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
-                backend.selectModel(isolated.model)
-                OpenCodeSession(backend, id)
             }
             else -> error("The selected provider does not have a verified Planning Model isolation adapter.")
         }
@@ -205,32 +214,55 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         return when (agent) {
             AgentKind.CLAUDE -> {
                 val backend = newClaude()
-                backend.teamSetup = claudePlanningSetup(isolated)
-                backend.setPermissionMode("plan")
-                backend.selectConversation(nativeId)
-                val actualModel = backend.currentConversation.value?.modelId.orEmpty()
-                check(actualModel == isolated.model) {
-                    "Saved Claude Planning Model session is using '$actualModel', not the captured model '${isolated.model}'. No substitution was made."
+                try {
+                    backend.teamSetup = claudePlanningSetup(isolated)
+                    backend.selectConversation(nativeId)
+                    val saved = withTimeout(30_000L) {
+                        backend.currentConversation.first { it != null && it.id == nativeId && it.modelId.isNotBlank() }
+                    } ?: error("Saved Claude Planning Model metadata did not load.")
+                    check(saved.modelId == isolated.model) {
+                        "Saved Claude Planning Model session is using '${saved.modelId}', not the captured model '${isolated.model}'. No substitution was made."
+                    }
+                    // Reapply after selectConversation: it resets permission mode and control-touch state.
+                    backend.setEffort(isolated.effort.takeIf { it.isNotBlank() })
+                    backend.setPermissionMode("plan")
+                    ClaudeSession(backend, nativeId)
+                } catch (failure: Throwable) {
+                    runCatching { backend.stop() }
+                    throw failure
                 }
-                ClaudeSession(backend, nativeId)
             }
             AgentKind.OPENCODE -> {
                 val backend = newOpenCode()
-                if (backend.state.value.isBlocking) backend.refreshStatus()
-                if (backend.state.value.isBlocking) {
-                    backend.stop()
-                    error("OpenCode is not available to reattach the isolated Planning Model session: ${backend.state.value.label}")
+                try {
+                    awaitOpenCodeReady(backend)
+                    applyOpenCodePlanningAgent(isolated)
+                    backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
+                    backend.selectConversation(nativeId)
+                    val saved = withTimeout(30_000L) {
+                        backend.currentConversation.first { it != null && it.id == nativeId && it.modelId.isNotBlank() }
+                    } ?: error("Saved OpenCode Planning Model metadata did not load.")
+                    check(saved.modelId == isolated.model) {
+                        "Saved OpenCode Planning Model session is using '${saved.modelId}', not the captured model '${isolated.model}'. No substitution was made."
+                    }
+                    OpenCodeSession(backend, nativeId)
+                } catch (failure: Throwable) {
+                    runCatching { backend.stop() }
+                    throw failure
                 }
-                applyOpenCodePlanningAgent(isolated)
-                backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
-                backend.selectConversation(nativeId)
-                val actualModel = backend.currentConversation.value?.modelId.orEmpty()
-                check(actualModel == isolated.model) {
-                    "Saved OpenCode Planning Model session is using '$actualModel', not the captured model '${isolated.model}'. No substitution was made."
-                }
-                OpenCodeSession(backend, nativeId)
             }
             else -> error("The selected provider does not have a verified Planning Model isolation adapter.")
+        }
+    }
+
+    private suspend fun awaitOpenCodeReady(backend: OpenCodeChatBackend) {
+        if (backend.state.value == OpenCodeState.CHECKING) {
+            withTimeout(45_000L) { backend.state.first { it != OpenCodeState.CHECKING } }
+        } else {
+            backend.refreshStatus()
+        }
+        check(backend.state.value == OpenCodeState.READY) {
+            "OpenCode is not ready for the isolated project session: ${backend.state.value.label}"
         }
     }
 
