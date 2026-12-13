@@ -176,7 +176,7 @@ object TaskTurns {
 
     private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>): Boolean {
         var t = c.db.task(t0.id) ?: return false
-        if (t.settled || t.owner != m.id) return
+        if (t.settled || t.owner != m.id) return false
         val claimedAssignmentRevision = t.assignmentUpdatedAt
         if (TaskEngine.turnsInRoot(t.rootId) >= TaskEngine.MAX_TURNS_PER_ROOT) {
             TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
