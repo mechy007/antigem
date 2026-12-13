@@ -152,3 +152,8 @@ This audit was performed against source files fetched from `antigem-next` at the
 ## Repository-wide reverse-engineering report
 
 The current repository inventory, branch archaeology, Android/Go/Rust execution map, security findings and phased product integration plan are documented in [AntiGem repository reverse-engineering report](antigem-reverse-engineering-report.md). The report distinguishes source inspection from unverified runtime/device behavior and records the open CI/release safety proposals.
+
+
+## Category-to-capability routing contract
+
+Built-in primary and secondary task categories are mandatory capability requirements during assignment, not display-only metadata. A candidate must advertise every built-in category on the task, in addition to any extra technical capabilities and required execution targets. A custom primary category maps to a normalized `custom:<slug>` capability (for example, `Game Tools` → `custom:game-tools`). The capability registry that supplies candidate declarations must be wired to real provider/model and execution-target data before these scores can drive production dispatch.
