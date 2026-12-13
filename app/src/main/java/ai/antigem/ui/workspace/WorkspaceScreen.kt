@@ -600,7 +600,11 @@ fun WorkspaceScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        result.text.ifBlank { result.error ?: L.workspace.main.resultUnavailable }.take(700),
+                                        when {
+                                            result.status == "queued" -> L.workspace.main.queued
+                                            result.status == "running" -> L.workspace.main.running
+                                            else -> result.text.ifBlank { result.error ?: L.workspace.main.resultUnavailable }.take(700)
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 5,
                                         overflow = TextOverflow.Ellipsis
@@ -613,7 +617,11 @@ fun WorkspaceScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        result.text.ifBlank { result.error ?: L.workspace.main.resultUnavailable }.take(500),
+                                        when {
+                                            result.status == "queued" -> L.workspace.main.queued
+                                            result.status == "running" -> L.workspace.main.running
+                                            else -> result.text.ifBlank { result.error ?: L.workspace.main.resultUnavailable }.take(500)
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 4,
                                         overflow = TextOverflow.Ellipsis
