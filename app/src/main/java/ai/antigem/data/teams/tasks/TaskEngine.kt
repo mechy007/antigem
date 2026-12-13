@@ -77,10 +77,9 @@ object TaskEngine {
         if (owner == requester && !allowManualChildProposal) return "That's you: do it yourself, or pick a colleague."
         val depth = (parent?.depth ?: -1) + 1
         if (depth > MAX_DEPTH) return "Too deep: tasks can only be split $MAX_DEPTH levels down. Do this part yourself."
-        if (ancestors.any {
-                (it.owner == owner || it.requester == owner) &&
-                    !(allowManualChildProposal && it.id == parent?.id && it.owner == owner)
-            }) return "That colleague is above you in this task's chain: work can't go back up. Do it yourself or ask your requester."
+        if (!allowManualChildProposal && ancestors.any { it.owner == owner || it.requester == owner }) {
+            return "That colleague is above you in this task's chain: work can't go back up. Do it yourself or ask your requester."
+        }
         if (tasksInRoot >= MAX_TASKS_PER_ROOT) return "This request already has $MAX_TASKS_PER_ROOT tasks: finish with what you have, or tell your requester."
         return null
     }
