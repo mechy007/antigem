@@ -541,6 +541,12 @@ object TaskEngine {
         dispatchIfReady(c.db.task(t.id)!!)
     }
 
+    internal fun isManualPlaceholderConfirmation(
+        assignmentMode: String?, assignmentSource: String?, actor: String,
+        currentOwnerId: String, requestedOwnerId: String
+    ): Boolean = assignmentMode == AssignmentMode.MANUAL &&
+        assignmentSource == "manual_pending_user" && actor == "user" && currentOwnerId == requestedOwnerId
+
     fun reassign(taskId: String, to: String, actor: String): Result<Unit> = runCatching {
         val t = c.db.task(taskId) ?: error("No task")
         val m = c.member(to.removePrefix("@")) ?: error("No member " + to)
@@ -553,7 +559,10 @@ object TaskEngine {
                     ProjectRunStatus.REVIEW
                 )) error("This project run is not accepting assignment changes in its current state.")
             if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
-            if (m.id == t.owner) error("The task is already assigned to this worker.")
+            val confirmsPlaceholder = isManualPlaceholderConfirmation(
+                t.assignmentMode, t.assignmentSource, actor, t.owner, m.id
+            )
+            if (m.id == t.owner && !confirmsPlaceholder) error("The task is already assigned to this worker.")
             if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
                 error("The new owner must be one of this project's configured Working Models.")
             }
