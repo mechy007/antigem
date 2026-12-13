@@ -33,6 +33,15 @@ object TaskTurns {
     internal fun shouldRedispatch(status: String, settled: Boolean): Boolean =
         !settled && status == TaskStatus.TODO
 
+    /** Assignment revision distinguishes A→B→A from the original A claim. */
+    internal fun ownsCurrentClaim(
+        claimedOwner: String,
+        claimedRevision: Long?,
+        currentOwner: String,
+        currentRevision: Long?,
+        settled: Boolean
+    ): Boolean = !settled && claimedOwner == currentOwner && claimedRevision == currentRevision
+
     /** Runs the task letters of [m] (the caller holds the member's turn lock). */
     suspend fun run(m: Member, letters: List<Letter>): RunResult {
         val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return RunResult.NONE
@@ -198,18 +207,25 @@ object TaskTurns {
             return RunResult.NONE
         }
         val context = sessionFor(m, t, work = true).getOrElse { failure ->
+            // Session startup can race with reassignment. Never let the old owner report a setup
+            // failure against its stale task snapshot or overwrite the newly accepted assignment.
+            val latest = c.db.task(t.id) ?: return RunResult.NONE
+            if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latest.owner, latest.assignmentUpdatedAt, latest.settled)) {
+                TaskEngine.refreshCards(latest)
+                return if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
+            }
             val reason = failure.message ?: "The worker session could not be opened."
-            if (t.projectRunId != null) {
-                TaskEngine.ask(t, "The project's captured Working Model could not be started: $reason", blocked = true)
+            if (latest.projectRunId != null) {
+                TaskEngine.ask(latest, "The project's captured Working Model could not be started: $reason", blocked = true)
             } else {
-                TaskEngine.update(t.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
+                TaskEngine.update(latest.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
             }
             return RunResult.NONE
         }
         val row = context.row
         val session = context.session
         val currentClaim = c.db.task(t.id) ?: return RunResult.NONE
-        if (currentClaim.owner != m.id || currentClaim.assignmentUpdatedAt != claimedAssignmentRevision || currentClaim.settled) {
+        if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, currentClaim.owner, currentClaim.assignmentUpdatedAt, currentClaim.settled)) {
             TaskEngine.refreshCards(currentClaim)
             return if (shouldRedispatch(currentClaim.status, currentClaim.settled)) RunResult.REDISPATCH else RunResult.NONE
         }
@@ -258,7 +274,7 @@ object TaskTurns {
         c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
             lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
         val latestClaim = c.db.task(t.id) ?: return RunResult.NONE
-        if (latestClaim.owner != m.id || latestClaim.assignmentUpdatedAt != claimedAssignmentRevision) {
+        if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latestClaim.owner, latestClaim.assignmentUpdatedAt, latestClaim.settled)) {
             TaskEngine.refreshCards(latestClaim)
             return if (shouldRedispatch(latestClaim.status, latestClaim.settled)) RunResult.REDISPATCH else RunResult.NONE
         }
