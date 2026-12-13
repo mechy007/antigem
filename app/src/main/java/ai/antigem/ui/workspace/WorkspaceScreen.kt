@@ -56,6 +56,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -85,6 +87,7 @@ import ai.antigem.domain.model.Conversation
 import ai.antigem.ui.chat.ChatViewModel
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -103,7 +106,8 @@ fun WorkspaceScreen(
     onOpenBrowser: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenFiles: () -> Unit,
-    onOpenRun: () -> Unit
+    onOpenRun: () -> Unit,
+    isActive: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -112,6 +116,7 @@ fun WorkspaceScreen(
     val members by TeamCore.members.collectAsState()
     val teams by TeamCore.teams.collectAsState()
     val teamVersion by TeamCore.version.collectAsState()
+    val teamWorking = remember(members, teamVersion) { members.associate { it.id to teamWorking[it.id] == true } }
     val conversations by viewModel.conversations.collectAsState()
     val currentConversation by viewModel.currentConversation.collectAsState()
     val isUploading by viewModel.isUploadingAttachment.collectAsState()
@@ -128,8 +133,17 @@ fun WorkspaceScreen(
     var taskBrief by rememberSaveable { mutableStateOf("") }
     var taskDoneWhen by rememberSaveable { mutableStateOf("") }
     var taskError by rememberSaveable { mutableStateOf<String?>(null) }
+    var workspaceError by rememberSaveable { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(context) { WorkspaceStore.initialize(context) }
+    LaunchedEffect(workspaceError, isActive) {
+        val message = workspaceError
+        if (isActive && message != null) {
+            snackbarHostState.showSnackbar(message)
+            if (workspaceError == message) workspaceError = null
+        }
+    }
 
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -152,6 +166,7 @@ fun WorkspaceScreen(
     val recentConversations = conversations.take(4)
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -268,7 +283,7 @@ fun WorkspaceScreen(
                             shape = RoundedCornerShape(22.dp)
                         )
                         IconButton(
-                            enabled = prompt.isNotBlank() || attachments.isNotEmpty(),
+                            enabled = (prompt.isNotBlank() || attachments.isNotEmpty()) && currentConversation?.readOnly != true,
                             onClick = {
                                 val message = prompt.trim().ifBlank { "Please review the attached files." }
                                 scope.launch {
@@ -327,18 +342,21 @@ fun WorkspaceScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onOpenChat) {
-                                Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Open chat")
-                            }
-                            OutlinedButton(onClick = { editNote(null) }) {
-                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("New note")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(modifier = Modifier.weight(1f), onClick = onOpenChat) {
+                                    Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open chat", maxLines = 1)
+                                }
+                                OutlinedButton(modifier = Modifier.weight(1f), onClick = { editNote(null) }) {
+                                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("New note", maxLines = 1)
+                                }
                             }
                             OutlinedButton(
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     taskTarget = TeamCore.teams.value.firstOrNull()?.name
                                         ?: TeamCore.members.value.firstOrNull()?.name.orEmpty()
@@ -351,7 +369,7 @@ fun WorkspaceScreen(
                             ) {
                                 Icon(Icons.Outlined.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Delegate task")
+                                Text("Delegate task", maxLines = 1)
                             }
                         }
                     }
@@ -382,7 +400,8 @@ fun WorkspaceScreen(
                                 title = "Chat workspace",
                                 subtitle = "Current provider session",
                                 position = canvasPositions["chat"] ?: WorkspaceCanvasPosition("chat", 16, 16),
-                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                                onMove = { WorkspaceStore.saveCanvasPosition(it) },
+                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 Text(
                                     "Continue a conversation or give the active agent a multimodal task.",
@@ -396,10 +415,11 @@ fun WorkspaceScreen(
                                 title = "AI team",
                                 subtitle = "${members.size} members · ${teams.size} teams",
                                 position = canvasPositions["team"] ?: WorkspaceCanvasPosition("team", 350, 16),
-                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                                onMove = { WorkspaceStore.saveCanvasPosition(it) },
+                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 Text(
-                                    "${members.count { TeamCore.isWorking(it.id) }} working · ${members.count { !TeamCore.isWorking(it.id) && !it.paused }} available",
+                                    "${members.count { TeamCore.isWorking(it.id) }} working · ${members.count { teamWorking[it.id] != true && !it.paused }} available",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -418,7 +438,8 @@ fun WorkspaceScreen(
                                 title = "Recent chats",
                                 subtitle = "Pick up where you left off",
                                 position = canvasPositions["recent"] ?: WorkspaceCanvasPosition("recent", 16, 250),
-                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                                onMove = { WorkspaceStore.saveCanvasPosition(it) },
+                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 if (recentConversations.isEmpty()) {
                                     Text("No conversations yet.", style = MaterialTheme.typography.bodySmall)
@@ -444,7 +465,8 @@ fun WorkspaceScreen(
                                 title = "Project notes",
                                 subtitle = "${notes.size} saved notes",
                                 position = canvasPositions["notes"] ?: WorkspaceCanvasPosition("notes", 350, 250),
-                                onMove = { scope.launch { WorkspaceStore.saveCanvasPosition(it) } }
+                                onMove = { WorkspaceStore.saveCanvasPosition(it) },
+                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 val latest = notes.firstOrNull()
                                 Text(
@@ -503,7 +525,7 @@ fun WorkspaceScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Surface(
                                             shape = RoundedCornerShape(50),
-                                            color = if (TeamCore.isWorking(member.id))
+                                            color = if (teamWorking[member.id] == true)
                                                 MaterialTheme.colorScheme.primaryContainer
                                             else MaterialTheme.colorScheme.surfaceVariant,
                                             modifier = Modifier.size(34.dp)
@@ -587,13 +609,13 @@ fun WorkspaceScreen(
                                 }
                                 IconButton(onClick = {
                                     scope.launch {
-                                        runCatching { WorkspaceStore.deleteNote(note.id) }
-                                            .onFailure { error ->
-                                                ai.antigem.ui.components.AppToastHelper.showToast(
-                                                    "Could not delete note: ${error.message ?: "storage error"}",
-                                                    ai.antigem.ui.components.ChatToastType.ERROR
-                                                )
-                                            }
+                                        try {
+                                            WorkspaceStore.deleteNote(note.id)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            workspaceError = "Could not delete note: ${error.message ?: "storage error"}"
+                                        }
                                     }
                                 }) {
                                     Icon(Icons.Outlined.Delete, contentDescription = "Delete note")
@@ -737,14 +759,14 @@ fun WorkspaceScreen(
                 TextButton(
                     onClick = {
                         scope.launch {
-                            runCatching { WorkspaceStore.saveNote(editingNoteId, noteTitle, noteBody) }
-                                .onSuccess { noteDialogOpen = false }
-                                .onFailure { error ->
-                                    ai.antigem.ui.components.AppToastHelper.showToast(
-                                        "Could not save note: ${error.message ?: "storage error"}",
-                                        ai.antigem.ui.components.ChatToastType.ERROR
-                                    )
-                                }
+                            try {
+                                WorkspaceStore.saveNote(editingNoteId, noteTitle, noteBody)
+                                noteDialogOpen = false
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                workspaceError = "Could not save note: ${error.message ?: "storage error"}"
+                            }
                         }
                     },
                     enabled = noteTitle.isNotBlank() || noteBody.isNotBlank()
@@ -763,10 +785,12 @@ private fun CanvasCard(
     title: String,
     subtitle: String,
     position: WorkspaceCanvasPosition,
-    onMove: (WorkspaceCanvasPosition) -> Unit,
+    onMove: suspend (WorkspaceCanvasPosition) -> Unit,
+    onMoveFailed: (Exception) -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val density = LocalDensity.current
+    val cardScope = rememberCoroutineScope()
     var x by remember(id) { mutableFloatStateOf(position.x.toFloat()) }
     var y by remember(id) { mutableFloatStateOf(position.y.toFloat()) }
     var dragging by remember(id) { mutableStateOf(false) }
@@ -795,13 +819,24 @@ private fun CanvasCard(
                         detectDragGestures(
                             onDragStart = { dragging = true },
                             onDragEnd = {
-                                dragging = false
                                 val saved = WorkspaceCanvasPosition(
                                     id = id,
                                     x = x.roundToInt().coerceIn(0, 370),
                                     y = y.roundToInt().coerceIn(0, 300)
                                 )
-                                onMove(saved)
+                                cardScope.launch {
+                                    try {
+                                        onMove(saved)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        x = position.x.toFloat()
+                                        y = position.y.toFloat()
+                                        onMoveFailed(error)
+                                    } finally {
+                                        dragging = false
+                                    }
+                                }
                             },
                             onDragCancel = { dragging = false }
                         ) { change, dragAmount ->
