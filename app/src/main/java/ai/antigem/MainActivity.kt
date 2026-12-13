@@ -566,14 +566,25 @@ class MainActivity : ComponentActivity() {
                         val imeInsets = androidx.compose.foundation.layout.WindowInsets.ime
 
                         var previousModeForFocus by remember { mutableStateOf(currentViewMode) }
+                        var previousChatSurfaceVisible by remember { mutableStateOf(showChatWithinWorkspace) }
 
-                        LaunchedEffect(currentViewMode) {
+                        LaunchedEffect(currentViewMode, showChatWithinWorkspace) {
+                            val isKeyboardOpen = imeInsets.getBottom(density) > 0
                             if (previousModeForFocus != currentViewMode) {
-                                val isKeyboardOpen = imeInsets.getBottom(density) > 0
                                 focusCoordinator.onScreenLeaving(previousModeForFocus, isKeyboardOpen)
                                 focusCoordinator.onScreenEntering(currentViewMode, isKeyboardOpen)
                                 previousModeForFocus = currentViewMode
+                            } else if (currentViewMode == AppViewMode.CHAT &&
+                                previousChatSurfaceVisible != showChatWithinWorkspace
+                            ) {
+                                // Workspace and conversation share CHAT's mode, but must hand focus between surfaces.
+                                if (showChatWithinWorkspace) {
+                                    focusCoordinator.onScreenEntering(AppViewMode.CHAT, isKeyboardOpen)
+                                } else {
+                                    focusCoordinator.onScreenLeaving(AppViewMode.CHAT, isKeyboardOpen)
+                                }
                             }
+                            previousChatSurfaceVisible = showChatWithinWorkspace
                         }
 
                         // TalkBack only: without it the native views stay as they are (no extra work when the overview opens)
@@ -583,7 +594,12 @@ class MainActivity : ComponentActivity() {
                             // the page overview covers the pages: their native views (terminal, editor, WebView) leave TalkBack too
                             ai.antigem.ui.components.LocalCoveredForTalkBack provides (showPageOverview && talkBackOn)
                         ) {
-                            Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
+                            ) {
+                                // One snapshot source covers whichever CHAT surface is currently visible.
                                 // Primary AntiGem workspace. It shares the existing provider, Teams and file runtimes.
                                 Box(
                                     modifier = Modifier
@@ -597,6 +613,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     WorkspaceScreen(
                                         viewModel = chatViewModel,
+                                        isActive = currentViewMode == AppViewMode.CHAT && !showChatWithinWorkspace,
                                         onOpenChat = { showChatWithinWorkspace = true },
                                         onOpenTeams = {
                                             previousViewMode = currentViewMode
@@ -642,6 +659,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     ChatScreen(
                                         viewModel = chatViewModel,
+                                        isSurfaceVisible = currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace,
                                         onNavigateToWorkspace = { showChatWithinWorkspace = false },
                                         onNavigateToIde = {
                                             previousViewMode = currentViewMode
@@ -727,6 +745,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenSettings = {
                                                 previousViewMode = currentViewMode
                                                 currentViewMode = AppViewMode.CHAT
+                                                showChatWithinWorkspace = true
                                                 chatViewModel.requestSettingsSection("TERMINAL")
                                             }
                                         )
