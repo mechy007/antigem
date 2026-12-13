@@ -351,8 +351,10 @@ object TeamCore {
     suspend fun deleteMember(id: String) {
         val sessions = db.sessions(id, includeArchived = true)
         sessions.forEach { s ->
-            live.remove(s.id)?.let { runCatching { it.release() } }
+            // Removing an OpenCode agent is a durable config + live-reload operation. If it fails,
+            // abort member deletion and keep the member's files/identity so cleanup can be retried.
             if (s.agent == AgentKind.OPENCODE) engine.removeOpenCodeAgent(s.id)
+            live.remove(s.id)?.let { runCatching { it.release() } }
         }
         // its chats stay in their agents, hidden: the gate keeps their ids
         val name = member(id)?.name ?: "A member"
