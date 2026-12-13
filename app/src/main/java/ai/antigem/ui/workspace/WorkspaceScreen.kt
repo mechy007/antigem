@@ -116,7 +116,7 @@ fun WorkspaceScreen(
     val members by TeamCore.members.collectAsState()
     val teams by TeamCore.teams.collectAsState()
     val teamVersion by TeamCore.version.collectAsState()
-    val teamWorking = remember(members, teamVersion) { members.associate { it.id to teamWorking[it.id] == true } }
+    val teamWorking = remember(members, teamVersion) { members.associate { it.id to TeamCore.isWorking(it.id) } }
     val conversations by viewModel.conversations.collectAsState()
     val currentConversation by viewModel.currentConversation.collectAsState()
     val isUploading by viewModel.isUploadingAttachment.collectAsState()
@@ -419,7 +419,7 @@ fun WorkspaceScreen(
                                 onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 Text(
-                                    "${members.count { TeamCore.isWorking(it.id) }} working · ${members.count { teamWorking[it.id] != true && !it.paused }} available",
+                                    "${members.count { teamWorking[it.id] == true }} working · ${members.count { teamWorking[it.id] != true && !it.paused }} available",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
