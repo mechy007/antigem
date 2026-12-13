@@ -97,8 +97,17 @@ object TaskEngine {
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
-            val materializingPlanTask = n.deferDispatch && n.stableId?.startsWith("k_project_") == true &&
-                n.projectPlanTaskId != null && run.plan?.tasks?.any { it.id == n.projectPlanTaskId } == true
+            val proposedTask = n.projectPlanTaskId?.let { id -> run.plan?.tasks?.singleOrNull { it.id == id } }
+            val materializingPlanTask = n.deferDispatch &&
+                proposedTask != null &&
+                n.stableId == ProjectPlanPolicy.stableTaskId(run.id, proposedTask.id) &&
+                proposedTask.assignedWorkerId == ownerM.id &&
+                proposedTask.title == n.title.trim().take(60) &&
+                proposedTask.brief == n.brief.trim().take(8_000) &&
+                proposedTask.doneWhen == n.doneWhen?.trim()?.takeIf { it.isNotBlank() } &&
+                proposedTask.primaryCategory == n.primaryCategory &&
+                proposedTask.secondaryCategories == n.secondaryCategories &&
+                proposedTask.customCategoryName == n.customCategoryName
             if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
