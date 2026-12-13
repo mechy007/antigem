@@ -51,7 +51,9 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         val folder: String?,
         val model: String,
         val effort: String,
-        val title: String
+        val title: String,
+        /** Explicit provider tool-policy role; never inferred from persona text. */
+        val readOnlyRole: String? = null
     )
 
     private val hub by lazy { AgyHubClient() }
