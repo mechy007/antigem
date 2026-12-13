@@ -594,11 +594,12 @@ class MainActivity : ComponentActivity() {
                             // the page overview covers the pages: their native views (terminal, editor, WebView) leave TalkBack too
                             ai.antigem.ui.components.LocalCoveredForTalkBack provides (showPageOverview && talkBackOn)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
-                            ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
+                                ) {
                                 // One snapshot source covers whichever CHAT surface is currently visible.
                                 // Primary AntiGem workspace. It shares the existing provider, Teams and file runtimes.
                                 Box(
@@ -683,6 +684,8 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onBottomAreaTopChanged = { chatBottomAreaTop.value = it }
                                     )
+                                }
+
                                 }
 
                                 // Persistent IDE Screen (Retains open tabs, daemon connection & state)
