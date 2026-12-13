@@ -129,7 +129,8 @@ object TaskEngine {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
             val workerChildTask = run.planAcceptedAt != null &&
-                parent?.projectRunId == run.id &&
+                parent != null &&
+                parent.projectRunId == run.id &&
                 !parent.settled &&
                 parent.owner == n.requester
             if (run.status !in ProjectRunStatus.ACCEPTS_TASKS && !materializingPlanTask && !workerChildTask) {
