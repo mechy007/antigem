@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   build-and-release:
+    # Stable releases may only run from the stable branch, including manual dispatches.
+    if: github.ref == 'refs/heads/standalone'
     runs-on: ubuntu-latest
 
     steps:
