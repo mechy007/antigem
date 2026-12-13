@@ -56,6 +56,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Fetch pinned Termux build submodules
         run: git submodule update --init --depth 1 termux-am termux-terminal-emulator
