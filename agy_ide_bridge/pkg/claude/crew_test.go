@@ -59,15 +59,15 @@ func TestCrewArgsWriteFilesAndFlags(t *testing.T) {
 	}
 }
 
-// A Planning Model must have neither built-in tools nor inherited user MCP servers.
-func TestPlanningCrewArgsDisableAllToolsAndUserMcp(t *testing.T) {
+// A Planning Model gets only local read/search tools and no inherited user MCP servers.
+func TestPlanningCrewArgsExposeOnlyReadToolsAndNoUserMcp(t *testing.T) {
 	home := t.TempDir()
 	m := NewManager(home, home, "")
-	none := []string{}
+	readOnly := []string{"Read", "Grep", "Glob"}
 	c := &CrewSpawn{
-		Key:       "planning-only",
+		Key:       "planning-read-only",
 		StrictMcp: true,
-		Tools:     &none,
+		Tools:     &readOnly,
 	}
 	args, err := m.crewArgs("123e4567-e89b-12d3-a456-426614174010", c)
 	if err != nil {
@@ -79,11 +79,16 @@ func TestPlanningCrewArgsDisableAllToolsAndUserMcp(t *testing.T) {
 			toolsAt = i
 		}
 		if arg == "--mcp-config" || arg == "--allowedTools" {
-			t.Fatalf("planning session unexpectedly enabled tools or MCP: %v", args)
+			t.Fatalf("planning session unexpectedly enabled MCP tools: %v", args)
 		}
 	}
-	if toolsAt < 0 || toolsAt+1 >= len(args) || args[toolsAt+1] != "" {
-		t.Fatalf("empty builtin tool set was not passed to Claude CLI: %q", args)
+	if toolsAt < 0 || toolsAt+1 >= len(args) || args[toolsAt+1] != "Read,Grep,Glob" {
+		t.Fatalf("unexpected builtin planning tool set: %q", args)
+	}
+	for _, forbidden := range []string{"Bash", "Write", "Edit", "Task", "WebFetch", "WebSearch"} {
+		if strings.Contains(args[toolsAt+1], forbidden) {
+			t.Fatalf("planning session exposes forbidden tool %q: %q", forbidden, args[toolsAt+1])
+		}
 	}
 	if !planningHasArg(args, "--strict-mcp-config") {
 		t.Fatalf("strict MCP isolation was not enabled: %q", args)
