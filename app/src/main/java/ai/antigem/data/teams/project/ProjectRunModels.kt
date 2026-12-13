@@ -2,6 +2,7 @@ package ai.antigem.data.teams.project
 
 import ai.antigem.domain.model.AgentKind
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
 
 /** User-visible routing modes for a project run. */
 object AssignmentMode {
@@ -425,6 +426,15 @@ object ProjectRunPolicy {
 /** Validation for untrusted Planning Model output before any worker task is created. */
 object ProjectPlanPolicy {
     const val MAX_TASKS = 11
+
+    /** App-owned deterministic row ID for one proposal task; used to verify deferred creation. */
+    fun stableTaskId(runId: String, taskId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$runId:$taskId".toByteArray())
+            .take(12)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return "k_project_$digest"
+    }
 
     fun validate(plan: ProjectPlan): String? {
         if (plan.version != 1) return "Unsupported plan version."
