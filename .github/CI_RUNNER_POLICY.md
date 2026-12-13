@@ -7,7 +7,7 @@
 - Keep pull-request validation read-only.
 - Never let a validation runner push formatting changes or modify branches.
 - Keep Android and portable Rust validation independently observable.
-- Preserve active validation when a newer commit is pushed.
+- Cancel superseded active and pending validation when a newer commit is pushed.
 
 ## Runner selection
 
@@ -27,9 +27,9 @@ The repository is public, so standard GitHub-hosted runners are currently covere
 
 - Each validation workflow has its own concurrency group.
 - Pull requests are grouped by PR number; branch pushes are grouped by ref.
-- `cancel-in-progress: false` prevents a newer commit from terminating an active build.
-- GitHub retains at most one pending run per concurrency group by default; a newer pending run replaces an older pending run. This avoids an unbounded backlog while preserving the active run.
-- Do not add a shared concurrency group across Android and Rust; they should not cancel each other.
+- `cancel-in-progress: true` cancels an active run when a newer commit arrives in the same workflow/PR group; the newest pending run is retained.
+- Android and Rust use separate concurrency groups, so they do not cancel each other.
+- This deliberately prioritizes validating the latest source over finishing superseded commits; inspect the newest run before treating a commit as validated.
 - Use explicit job timeouts to prevent hung builds.
 
 ## Security rules
