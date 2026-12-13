@@ -354,7 +354,7 @@ private fun ProjectPlanReviewDialog(
                                             fallbackTaskIds = if (checked) fallbackTaskIds + task.id else fallbackTaskIds - task.id
                                         }
                                     )
-                                    Text("Allow fallback if this selected worker is unavailable", style = MaterialTheme.typography.bodySmall)
+                                    Text("Allow another eligible worker if this selection is unavailable when you approve the plan", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
