@@ -160,19 +160,27 @@ object ProjectRunCoordinator {
      * are attached after every task exists. The accepted run snapshot is committed before the
      * first worker letter is posted, so retries can resume through stable task IDs.
      */
-    suspend fun approvePlan(runId: String, userAssignments: Map<String, String?> = emptyMap()): Result<ProjectRun> {
+    suspend fun approvePlan(
+        runId: String,
+        userAssignments: Map<String, String?> = emptyMap(),
+        fallbackTaskIds: Set<String> = emptySet()
+    ): Result<ProjectRun> {
         return try {
             Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
                 check(TeamCore.attached) { "Teams storage is not ready yet." }
                 var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
-                check(run.planAcceptedAt == null) { "This plan has already been approved." }
                 val initialPlan = run.plan ?: error("Generate a plan before approving it.")
+                if (run.planAcceptedAt != null) {
+                    TeamCore.db.tasks("projectRunId = ?", arrayOf(runId)).forEach { TaskEngine.dispatchIfReady(it) }
+                    refreshProgress(runId)
+                    return@withLock (TeamCore.db.projectRun(runId) ?: run)
+                }
                 ProjectPlanPolicy.validate(initialPlan)?.let { error(it) }
                 check(run.status == ProjectRunStatus.WAITING_FOR_USER) { "The plan is not ready for approval." }
 
                 val assignedPlan = initialPlan.copy(tasks = initialPlan.tasks.map { task ->
-                    val selected = userAssignments[task.id]?.takeIf { it.isNotBlank() }
-                    task.copy(selectedWorkerId = selected)
+                    val selected = userAssignments[task.id]?.takeIf { it.isNotBlank() } ?: task.selectedWorkerId
+                    task.copy(selectedWorkerId = selected, fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed)
                 })
                 val planRun = run.copy(plan = assignedPlan, status = ProjectRunStatus.READY, updatedAt = now())
                 val candidates = workerCandidates(planRun)
@@ -186,15 +194,15 @@ object ProjectRunCoordinator {
                         priority = planRun.priority,
                         selectedWorkerId = if (planRun.assignmentMode == AssignmentMode.MANUAL) task.selectedWorkerId else null,
                         lockedWorkerId = if (planRun.assignmentMode == AssignmentMode.HYBRID) task.selectedWorkerId else null,
-                        fallbackAllowed = false
+                        fallbackAllowed = task.fallbackAllowed
                     )
                     val decision = ProjectRunPolicy.assign(planRun, request, candidates)
-                    val owner = when (decision) {
-                        is AssignmentDecision.Assigned -> decision.workerId
+                    val assigned = when (decision) {
+                        is AssignmentDecision.Assigned -> decision
                         is AssignmentDecision.Blocked -> error("Task '${task.title}': ${decision.reason}")
                         is AssignmentDecision.Invalid -> error("Task '${task.title}': ${decision.reason}")
                     }
-                    task.id to (decision as AssignmentDecision.Assigned to owner)
+                    task.id to Pair(assigned, assigned.workerId)
                 }
 
                 // Persist user locks before creating tasks. An app restart can resume the same choices.
@@ -223,17 +231,17 @@ object ProjectRunCoordinator {
                                 customCategoryName = task.customCategoryName,
                                 assignmentMode = run.assignmentMode,
                                 assignmentLocked = run.assignmentMode == AssignmentMode.HYBRID && task.selectedWorkerId != null,
-                                fallbackAllowed = false,
+                                fallbackAllowed = task.fallbackAllowed,
                                 assignmentSource = decision.source,
                                 assignmentReason = decision.reason,
                                 stableId = stableIds.getValue(task.id),
+                                projectPlanTaskId = task.id,
                                 deferDispatch = true
                             )
                         ).getOrElse { throw it }
                         materialized += created
                     }
 
-                    val planTaskById = assignedPlan.tasks.associateBy { it.id }
                     for (task in assignedPlan.tasks) {
                         val actual = TeamCore.db.task(stableIds.getValue(task.id)) ?: error("A created project task disappeared.")
                         val dependencies = task.dependencies.map { dependency -> stableIds[dependency] ?: error("Unknown dependency '$dependency'.") }
