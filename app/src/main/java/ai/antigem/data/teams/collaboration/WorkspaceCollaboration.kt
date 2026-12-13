@@ -24,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -196,16 +197,20 @@ object WorkspaceCollaboration {
             objective = brief,
             phase = "independent_analysis",
             participantIds = distinctIds,
+            analyses = selected.map { queuedResult(it) },
             startedAt = System.currentTimeMillis()
         )
         persistSnapshot()
 
         val analyses = selected.mapInParallel { member ->
-            invoke(
+            updateResult(member.id, "analyses", "running")
+            val result = invoke(
                 member = member,
                 prompt = independentPrompt(brief),
                 newTopic = true
             )
+            updateResult(member.id, "analyses", result.status, result)
+            result
         }
         _state.value = _state.value.copy(analyses = analyses)
         persistSnapshot()
@@ -217,10 +222,16 @@ object WorkspaceCollaboration {
             )
         }
 
-        _state.value = _state.value.copy(phase = "peer_review")
+        _state.value = _state.value.copy(
+            phase = "peer_review",
+            reviews = successfulAnalyses.map { queuedResult(selected.first { member -> member.id == it.memberId }) }
+        )
         persistSnapshot()
         val reviews = successfulAnalyses.mapInParallel { reviewer ->
-            asyncResult(reviewer, selected, successfulAnalyses, brief)
+            updateResult(reviewer.memberId, "reviews", "running")
+            val result = asyncResult(reviewer, selected, successfulAnalyses, brief)
+            updateResult(reviewer.memberId, "reviews", result.status, result)
+            result
         }
         _state.value = _state.value.copy(reviews = reviews)
         persistSnapshot()
@@ -270,6 +281,32 @@ object WorkspaceCollaboration {
             appendLine("Return: critical findings, evidence/verification gaps, recommended corrections, and a one-line verdict.")
         }.take(20_000)
         return invoke(member, prompt, newTopic = false).copy(memberName = reviewer.memberName)
+    }
+
+    private fun queuedResult(member: Member) = AgentResult(
+        memberId = member.id,
+        memberName = member.name,
+        provider = member.agentKind.name,
+        model = member.talk.model.ifBlank { member.agent },
+        status = "queued"
+    )
+
+    private fun updateResult(
+        memberId: String,
+        field: String,
+        status: String,
+        result: AgentResult? = null
+    ) {
+        _state.update { current ->
+            fun replaced(rows: List<AgentResult>): List<AgentResult> = rows.map { row ->
+                if (row.memberId != memberId) row else result ?: row.copy(status = status)
+            }
+            when (field) {
+                "analyses" -> current.copy(analyses = replaced(current.analyses))
+                "reviews" -> current.copy(reviews = replaced(current.reviews))
+                else -> current
+            }
+        }
     }
 
     private suspend fun invoke(member: Member, prompt: String, newTopic: Boolean): AgentResult {
