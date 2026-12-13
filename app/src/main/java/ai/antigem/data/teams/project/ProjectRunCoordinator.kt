@@ -273,24 +273,35 @@ object ProjectRunCoordinator {
                     val (decision, workerId) = decisions.getValue(task.id)
                     task.copy(
                         assignedWorkerId = workerId,
+                        assignedReviewerId = null,
                         assignmentSource = decision.source,
                         assignmentReason = decision.reason
                     )
                 })
-                val routedRun = run.copy(plan = routedPlan, status = ProjectRunStatus.READY, updatedAt = now())
+                val stableIds = routedPlan.tasks.associate { it.id to ProjectPlanPolicy.stableTaskId(run.id, it.id) }
+                // Resolve every independent reviewer before persisting any routing choice. The
+                // reviewer is app-owned and stored with the plan so crash recovery cannot change it.
+                val reviewerIds = routedPlan.tasks.associate { task ->
+                    val existing = TeamCore.db.task(stableIds.getValue(task.id))
+                    val reviewer = if (task.requiresReview) {
+                        existing?.reviewer ?: chooseReviewer(routedRun = run.copy(plan = routedPlan), ownerId = task.assignedWorkerId!!, candidates = candidates, required = true)
+                    } else null
+                    task.id to reviewer
+                }
+                val persistedRoutingPlan = routedPlan.copy(tasks = routedPlan.tasks.map { task ->
+                    task.copy(assignedReviewerId = reviewerIds.getValue(task.id))
+                })
+                val routedRun = run.copy(plan = persistedRoutingPlan, status = ProjectRunStatus.READY, updatedAt = now())
                 ProjectRunPolicy.validateRun(routedRun)?.let { error("Invalid approved plan routing: $it") }
 
-                // Persist every worker decision before creating tasks; retries never silently reroute.
-                run = run.copy(plan = routedPlan, planningError = null, updatedAt = now())
+                // Persist worker and reviewer decisions before materialization; retries never reroute.
+                run = run.copy(plan = persistedRoutingPlan, planningError = null, updatedAt = now())
                 TeamCore.db.putProjectRun(run)
 
-                val stableIds = routedPlan.tasks.associate { it.id to ProjectPlanPolicy.stableTaskId(run.id, it.id) }
-                val materialized = mutableListOf<ai.antigem.data.teams.TeamTask>()
-                try {
-                    for (task in routedPlan.tasks) {
-                        val (decision, ownerId) = decisions.getValue(task.id)
-                        val existing = TeamCore.db.task(stableIds.getValue(task.id))
-                        val reviewer = existing?.reviewer ?: chooseReviewer(routedRun, ownerId, candidates, task.requiresReview)
+                val materializedIds = persistedRoutingPlan.tasks.map { stableIds.getValue(it.id) }
+                val accepted = TeamCore.db.transaction {
+                    for (task in persistedRoutingPlan.tasks) {
+                        val ownerId = task.assignedWorkerId ?: error("A project task has no persisted worker assignment.")
                         val created = TaskEngine.create(
                             TaskEngine.NewTask(
                                 requester = "user",
@@ -299,35 +310,35 @@ object ProjectRunCoordinator {
                                 title = task.title,
                                 brief = task.brief,
                                 doneWhen = task.doneWhen,
-                                reviewer = reviewer,
+                                reviewer = task.assignedReviewerId,
                                 userWords = run.objective,
                                 projectRunId = run.id,
                                 primaryCategory = task.primaryCategory,
                                 secondaryCategories = task.secondaryCategories,
                                 customCategoryName = task.customCategoryName,
                                 assignmentMode = run.assignmentMode,
-                                assignmentLocked = run.assignmentMode == AssignmentMode.HYBRID && decision.source == "hybrid_locked",
+                                assignmentLocked = run.assignmentMode == AssignmentMode.HYBRID && task.assignmentSource == "hybrid_locked",
                                 fallbackAllowed = task.fallbackAllowed,
-                                assignmentSource = decision.source,
-                                assignmentReason = decision.reason,
+                                assignmentSource = task.assignmentSource,
+                                assignmentReason = task.assignmentReason,
                                 stableId = stableIds.getValue(task.id),
                                 projectPlanTaskId = task.id,
                                 deferDispatch = true
                             )
                         ).getOrElse { throw it }
-                        materialized += created
+                        check(created.status == TaskStatus.TODO) { "A staged project task is not in the expected undispatched state." }
                     }
 
-                    for (task in routedPlan.tasks) {
+                    for (task in persistedRoutingPlan.tasks) {
                         val actual = TeamCore.db.task(stableIds.getValue(task.id)) ?: error("A created project task disappeared.")
                         val dependencies = task.dependencies.map { dependency -> stableIds[dependency] ?: error("Unknown dependency '$dependency'.") }
                         TaskEngine.update(actual.copy(needs = dependencies))
                     }
 
-                    val persistedPlan = routedPlan.copy(tasks = routedPlan.tasks.map { task ->
+                    val persistedPlan = persistedRoutingPlan.copy(tasks = persistedRoutingPlan.tasks.map { task ->
                         task.copy(taskId = stableIds.getValue(task.id))
                     })
-                    val accepted = run.copy(
+                    val committed = run.copy(
                         plan = persistedPlan,
                         planAcceptedAt = now(),
                         executionStartedAt = now(),
@@ -336,15 +347,17 @@ object ProjectRunCoordinator {
                         updatedAt = now(),
                         planningError = null
                     )
-                    TeamCore.db.putProjectRun(accepted)
+                    TeamCore.db.putProjectRun(committed)
                     TeamCore.db.addActivity(
                         "project_execution",
-                        "User approved the plan for project run ${run.id}; ${materialized.size} worker tasks were created.",
+                        "User approved the plan for project run ${run.id}; ${materializedIds.size} worker tasks were created.",
                         memberId = run.planningMemberId
                     )
-                    TeamCore.bump()
-                    // Dispatch is the final step: all tasks, dependencies, and the accepted run are already durable.
-                    materialized.forEach { TaskEngine.dispatchIfReady(TeamCore.db.task(it.id) ?: it) }
+                    committed
+                }
+                TeamCore.bump()
+                // Dispatch only after the entire staged batch and accepted snapshot commit atomically.
+                materializedIds.forEach { id -> TeamCore.db.task(id)?.let { TaskEngine.dispatchIfReady(it) } }
                     refreshProgress(run.id)
                     TeamCore.db.projectRun(run.id) ?: accepted
                 } catch (failure: Exception) {
