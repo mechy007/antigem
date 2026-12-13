@@ -20,7 +20,7 @@ permissions:
 
 # Versioned group avoids any stale pending entry left by the previous group.
 concurrency:
-  group: antigem-next-rust-v2-${{ github.event.pull_request.number || github.ref }}
+  group: antigem-next-rust-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:

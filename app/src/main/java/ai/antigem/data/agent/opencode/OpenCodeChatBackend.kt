@@ -659,7 +659,8 @@ class OpenCodeChatBackend(
             if (Regex("(?i)(\\b404\\b|not found|no session)").containsMatchIn(message)) return null
             throw failure
         }
-        val session = payload.obj().o("data") ?: return null
+        val session = payload.obj().o("data")
+            ?: error("OpenCode returned an empty native-session lookup for '$id'.")
         val model = session.o("model")
         return NativeSessionMetadata(
             modelId = OpenCodeTranscript.modelRef(model),
