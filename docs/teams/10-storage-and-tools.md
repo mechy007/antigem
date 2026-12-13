@@ -129,3 +129,8 @@ kotlinx-coroutines-test are already set up).
   on here, else the user's new-chat agent with a red note; models kept only with their agent), access capped at Edit,
   routines arrive **paused**, memory only with "Bring their memory and lessons too". Nothing is made until Create.
 - Later: read the VS Code Crew package (`antigem-crew: 1`) and OpenMausBot / BotMRR packages, mapping their fields.
+
+
+## Project-run persistence (Teams DB schema v8)
+
+The development migration adds a `project_runs` table containing JSON snapshots of the objective, acceptance criteria, one Planning Model identity, 2–4 Working Model identities, assignment mode, priority and run state. The snapshot preserves each member provider/model selection so profile edits do not silently change an active run. Task rows add nullable project-run, category, assignment source, lock, fallback and reason fields; legacy tasks remain outside any project run. Task read/write mappings must remain symmetrical when these fields evolve.
