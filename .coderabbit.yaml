@@ -1,0 +1,34 @@
+# CodeRabbit review policy for AntiGem.
+# The CodeRabbit GitHub App must also be installed and the repository enabled
+# in the CodeRabbit dashboard; this file alone does not authorize the app.
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: true
+    auto_incremental_review: true
+    base_branches:
+      - antigem-next
+      - standalone
+  path_instructions:
+    - path: "rust/**"
+      instructions: |
+        Review Rust for memory safety, panic paths across FFI, error propagation,
+        concurrency correctness, resource limits, portability, and meaningful tests.
+        Treat JNI/FFI boundaries as untrusted input boundaries.
+    - path: "app/src/**"
+      instructions: |
+        Review Android lifecycle, coroutine cancellation, UI-thread safety,
+        persistence migrations, permissions, and graceful handling when optional
+        provider/native integrations are unavailable.
+    - path: ".github/workflows/**"
+      instructions: |
+        Review workflow permissions, secret exposure, untrusted pull-request
+        execution, pinned actions, artifact handling, and supply-chain risks.
+    - path: "**/*.kt"
+      instructions: |
+        Check structured concurrency, cancellation, nullability, state consistency,
+        and test coverage. Do not recommend blocking the main thread.
