@@ -354,6 +354,10 @@ object ProjectRunCoordinator {
                 }
                 val maxTasks = ProjectPlanPolicy.MAX_TASKS * TaskEngine.MAX_TASKS_PER_ROOT + 1
                 val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = maxTasks)
+                val expectedTaskIds = run.plan?.tasks.orEmpty().mapNotNull { it.taskId }.toSet()
+                check(expectedTaskIds.size == run.plan?.tasks?.size && tasks.map { it.id }.toSet().containsAll(expectedTaskIds)) {
+                    "One or more app-generated plan task rows are missing; final acceptance is blocked."
+                }
                 check(tasks.isNotEmpty() && tasks.all { it.status == TaskStatus.DONE }) {
                     "Every planned task, child task and required peer review must be DONE before final acceptance."
                 }
@@ -487,22 +491,22 @@ object ProjectRunCoordinator {
         appendLine(run.objective)
         appendLine()
         appendLine("USER ACCEPTANCE CRITERIA")
-        run.acceptanceCriteria.forEach { appendLine("- $it") }
+        run.acceptanceCriteria.forEach { appendLine("- ${it.take(600)}") }
         appendLine()
         appendLine("APPROVED PLAN")
         run.plan?.tasks?.forEach { task ->
             appendLine("- ${task.id}: ${task.title}")
-            appendLine("  Done when: ${task.doneWhen}")
+            appendLine("  Done when: ${task.doneWhen.take(500)}")
             appendLine("  Dependencies: ${task.dependencies.joinToString().ifBlank { "none" }}")
         }
         appendLine()
         appendLine("APP-RECORDED TASK RESULTS AND EVIDENCE")
         tasks.forEach { task ->
             appendLine("- #${task.num} ${task.title} — status=${task.status}; owner=${TaskEngine.nameOf(task.owner)}")
-            appendLine("  Brief: ${task.brief.take(2_000)}")
+            appendLine("  Brief: ${task.brief.take(500)}")
             appendLine("  Done when: ${task.doneWhen.orEmpty()}")
-            appendLine("  Evidence observed by AntiGem: ${task.evidence.ifBlank { "none" }}")
-            appendLine("  Worker report (unverified until checked against workspace): ${task.result.take(1_200)}")
+            appendLine("  Evidence observed by AntiGem: ${task.evidence.ifBlank { "none" }.take(500)}")
+            appendLine("  Worker report (unverified until checked against workspace): ${task.result.take(500)}")
         }
         appendLine()
         appendLine("Return one JSON object and no Markdown fences:")
@@ -520,6 +524,17 @@ object ProjectRunCoordinator {
         ) return
         val maxTasks = ProjectPlanPolicy.MAX_TASKS * TaskEngine.MAX_TASKS_PER_ROOT + 1
         val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = maxTasks)
+        val expectedRoots = run.plan?.tasks.orEmpty().mapNotNull { it.taskId }.toSet()
+        val presentRoots = tasks.map { it.id }.toSet()
+        if (expectedRoots.size != run.plan?.tasks?.size || !presentRoots.containsAll(expectedRoots)) {
+            val updated = run.copy(
+                status = ProjectRunStatus.BLOCKED,
+                planningError = "One or more app-generated plan task rows are missing. Worker progress cannot be verified safely.",
+                updatedAt = now()
+            )
+            runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
+            return
+        }
         if (tasks.isEmpty()) return
         val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
         val nextStatus = when {
