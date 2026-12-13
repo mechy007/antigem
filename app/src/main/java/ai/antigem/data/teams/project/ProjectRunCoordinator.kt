@@ -468,6 +468,7 @@ object ProjectRunCoordinator {
                             completedAt = now(),
                             planningError = null,
                             finalAcceptanceSummary = decision.summary,
+                            finalAcceptanceVerdict = "PASS",
                             updatedAt = now()
                         )
                     }
@@ -478,6 +479,7 @@ object ProjectRunCoordinator {
                             completedAt = null,
                             planningError = decision.issues.joinToString("\n") { "• $it" }.take(2_000),
                             finalAcceptanceSummary = decision.summary,
+                            finalAcceptanceVerdict = "ISSUES",
                             updatedAt = now()
                         )
                     }
