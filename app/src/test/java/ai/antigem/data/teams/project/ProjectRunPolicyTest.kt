@@ -257,19 +257,21 @@ class ProjectRunPolicyTest {
             candidate("worker-a", healthy = false),
             candidate("worker-b", quota = false),
             candidate("worker-c", allowed = false),
-            candidate("worker-d", capabilities = emptySet()),
-            candidate("worker-e", targets = setOf("linux"))
+            candidate("worker-d", capabilities = emptySet())
         )
         val decision = ProjectRunPolicy.assign(
-            run(workers = listOf("worker-a", "worker-b", "worker-c", "worker-d", "worker-e")),
-            AssignmentRequest(
-                primaryCategory = TaskCategory.CODING,
-                requiredCapabilities = setOf(TaskCategory.CODING),
-                requiredTargets = setOf("android")
-            ),
+            run(workers = listOf("worker-a", "worker-b", "worker-c", "worker-d")),
+            AssignmentRequest(primaryCategory = TaskCategory.CODING),
             candidates
         ) as AssignmentDecision.Blocked
         assertEquals("no_eligible_worker", decision.code)
+
+        val targetBlocked = ProjectRunPolicy.assign(
+            run(),
+            AssignmentRequest(primaryCategory = TaskCategory.CODING, requiredTargets = setOf("android")),
+            listOf(candidate("worker-a", targets = setOf("linux")), candidate("worker-b", targets = setOf("linux")))
+        ) as AssignmentDecision.Blocked
+        assertEquals("no_eligible_worker", targetBlocked.code)
     }
 
     @Test fun manualAndHybridFallbackFlagsAreNotAcceptedForAutomaticMode() {
