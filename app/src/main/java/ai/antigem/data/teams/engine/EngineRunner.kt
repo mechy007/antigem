@@ -133,6 +133,128 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         AgentKind.LOCAL -> error("On-device chats can't be team members")
     }
 
+    /**
+     * Starts a Planning Model session with a provider-enforced no-tools boundary.
+     *
+     * This intentionally does not call the normal member-session starter: the boss receives
+     * neither a team MCP token nor worker tools. Unsupported providers fail closed.
+     */
+    suspend fun startPlanning(agent: AgentKind, setup: Setup): EngineSession {
+        ai.antigem.data.teams.project.PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
+        require(setup.sessionId.isNotBlank()) { "A Planning Model session needs a stable session ID." }
+        require(setup.model.isNotBlank()) { "A Planning Model session needs an explicit captured model ID." }
+        val isolated = planningOnlySetup(setup)
+
+        return when (agent) {
+            AgentKind.CLAUDE -> {
+                val backend = newClaude()
+                backend.startNewChat()
+                delay(150)
+                val id = backend.currentConversation.value?.id ?: error("Could not create the isolated Claude Planning Model chat.")
+                isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
+                backend.selectModel(isolated.model)
+                isolated.effort.takeIf { it.isNotBlank() }?.let { backend.setEffort(it) }
+                backend.setPermissionMode("plan")
+                backend.teamSetup = claudePlanningSetup(isolated)
+                ClaudeSession(backend, id)
+            }
+            AgentKind.OPENCODE -> {
+                val backend = newOpenCode()
+                if (backend.state.value.isBlocking) backend.refreshStatus()
+                if (backend.state.value.isBlocking) {
+                    backend.stop()
+                    error("OpenCode is not available for the isolated Planning Model session: ${backend.state.value.label}")
+                }
+                applyOpenCodePlanningAgent(isolated)
+                backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
+                backend.startNewChat()
+                delay(150)
+                val id = backend.currentConversation.value?.id
+                    ?: run { backend.stop(); error("Could not create the isolated OpenCode Planning Model chat.") }
+                isolated.folder?.let { backend.setWorkspaceOfNewChat(it) }
+                backend.selectModel(isolated.model)
+                OpenCodeSession(backend, id)
+            }
+            else -> error("The selected provider does not have a verified Planning Model isolation adapter.")
+        }
+    }
+
+    /** Reattaches a persisted Planning Model chat while reapplying its no-tools policy before any new turn. */
+    suspend fun attachPlanning(agent: AgentKind, nativeId: String, setup: Setup): EngineSession {
+        ai.antigem.data.teams.project.PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
+        require(nativeId.isNotBlank()) { "A persisted Planning Model chat ID is required." }
+        require(setup.sessionId.isNotBlank()) { "A Planning Model session needs a stable session ID." }
+        require(setup.model.isNotBlank()) { "A Planning Model session needs an explicit captured model ID." }
+        val isolated = planningOnlySetup(setup)
+
+        return when (agent) {
+            AgentKind.CLAUDE -> {
+                val backend = newClaude()
+                backend.teamSetup = claudePlanningSetup(isolated)
+                backend.setPermissionMode("plan")
+                backend.selectConversation(nativeId)
+                ClaudeSession(backend, nativeId)
+            }
+            AgentKind.OPENCODE -> {
+                val backend = newOpenCode()
+                if (backend.state.value.isBlocking) backend.refreshStatus()
+                if (backend.state.value.isBlocking) {
+                    backend.stop()
+                    error("OpenCode is not available to reattach the isolated Planning Model session: ${backend.state.value.label}")
+                }
+                applyOpenCodePlanningAgent(isolated)
+                backend.teamAgent = openCodePlanningAgentId(isolated.sessionId)
+                backend.selectConversation(nativeId)
+                OpenCodeSession(backend, nativeId)
+            }
+            else -> error("The selected provider does not have a verified Planning Model isolation adapter.")
+        }
+    }
+
+    /** Claude: no builtin tools, no MCP servers, strict MCP configuration, and no team broker tools. */
+    fun claudePlanningSetup(setup: Setup) = CrewSpawnFrame(
+        key = setup.key + ":planning-only",
+        append_system_prompt = setup.persona,
+        mcp_servers = JsonObject(emptyMap()),
+        strict_mcp = true,
+        tools = emptyList(),
+        allowed_tools = emptyList(),
+        ask_tools = emptyList()
+    )
+
+    /** OpenCode: an independent hidden agent with a deny-all permission rule and no AntiGem MCP registration. */
+    private suspend fun applyOpenCodePlanningAgent(setup: Setup) {
+        val denyAll = buildJsonArray { add(rule("*", "deny")) }
+        val change = buildJsonObject {
+            put("agents", buildJsonObject {
+                put(openCodePlanningAgentId(setup.sessionId), buildJsonObject {
+                    put("system", setup.persona)
+                    put("mode", "primary")
+                    put("hidden", true)
+                    put("permissions", denyAll)
+                })
+            })
+        }
+        OpenCodeBridgeClient().crew(change).getOrThrow()
+        delay(1500)
+    }
+
+    private fun planningOnlySetup(setup: Setup) = setup.copy(
+        key = setup.key + ":planning-only",
+        token = "",
+        access = Access.TALK,
+        title = "Planning only · " + setup.title
+    )
+
+    /** Removes the isolated OpenCode agent when its project run is explicitly deleted. */
+    suspend fun removePlanningOpenCodeAgent(sessionId: String) {
+        OpenCodeBridgeClient().crew(buildJsonObject {
+            put("agents", buildJsonObject { put(openCodePlanningAgentId(sessionId), JsonNull) })
+        }).onFailure { Log.w(TAG, "remove OpenCode Planning Model agent: ${it.message}") }
+    }
+
+    private fun openCodePlanningAgentId(sessionId: String) = "plan-" + openCodeAgentId(sessionId)
+
     /** Agents that only get the persona as a hidden block in the message (no system prompt of their own). */
     fun personaInMessage(agent: AgentKind) = agent == AgentKind.AGY || agent == AgentKind.DSH
 
