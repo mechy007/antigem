@@ -18,9 +18,9 @@ on:
 permissions:
   contents: read
 
-# Rust CI is read-only: formatting is checked, never committed back by a runner.
+# Versioned group avoids any stale pending entry left by the previous group.
 concurrency:
-  group: antigem-next-rust-${{ github.event.pull_request.number || github.ref }}
+  group: antigem-next-rust-v2-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
