@@ -10,7 +10,7 @@ import ai.antigem.domain.model.AgentKind
  * enforce the no-execution-tools boundary per session, without relying on prompt instructions.
  */
 object PlanningProviderPolicy {
-    const val READ_ONLY_PERSONA_MARKER = "## Planning Model read-only capabilities"
+    const val READ_ONLY_PERSONA_MARKER = "## Read-only capabilities"
 
     private val isolatedProviders = setOf(
         AgentKind.CLAUDE,
