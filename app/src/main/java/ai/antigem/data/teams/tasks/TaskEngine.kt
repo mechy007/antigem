@@ -53,7 +53,11 @@ object TaskEngine {
         val assignmentLocked: Boolean = false,
         val fallbackAllowed: Boolean = false,
         val assignmentSource: String? = null,
-        val assignmentReason: String? = null
+        val assignmentReason: String? = null,
+        /** Stable coordinator key: retries resume the same task instead of creating a duplicate. */
+        val stableId: String? = null,
+        /** Project batches create every task and dependency before any worker letter is enqueued. */
+        val deferDispatch: Boolean = false
     )
 
     // ------------------------------------------------------------------ guards (pure, unit-tested)
@@ -91,6 +95,7 @@ object TaskEngine {
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
+            if (run.plan == null || run.planAcceptedAt == null) error("The project plan must be explicitly approved before worker tasks can be created.")
             if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting new tasks in its current state.")
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
             if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
@@ -132,6 +137,16 @@ object TaskEngine {
             effectiveAssignmentMode == AssignmentMode.AUTOMATIC -> "automatic"
             else -> null
         }
+        n.stableId?.let { stableId ->
+            require(stableId.matches(Regex("^k_[A-Za-z0-9_-]{8,48}$"))) { "The coordinator supplied an invalid stable task ID." }
+            c.db.task(stableId)?.let { existing ->
+                require(existing.projectRunId == effectiveProjectRunId && existing.owner == ownerM.id &&
+                    existing.brief.trim().equals(n.brief.trim(), true)) {
+                    "The stable project task ID already belongs to a different task."
+                }
+                return@runCatching existing
+            }
+        }
         val root = parent?.rootId
         val inRoot = root?.let { r -> c.db.tasks("rootId = ?", arrayOf(r)).size } ?: 0
         guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
@@ -142,7 +157,7 @@ object TaskEngine {
         }?.let { return@runCatching it }
         val needs = n.needs.mapNotNull { k -> (k.trim().removePrefix("#").toIntOrNull()?.let { c.db.taskByNum(it) } ?: c.db.task(k.trim()))?.id }
         val reviewer = n.reviewer?.takeIf { it.isNotBlank() }?.let { r -> c.member(r.removePrefix("@"))?.id }?.takeIf { it != ownerM.id }
-        val id = "k_" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val id = n.stableId ?: ("k_" + UUID.randomUUID().toString().replace("-", "").take(10))
         var t = TeamTask(
             id = id, num = c.db.nextTaskNum(), title = n.title.trim().take(60).ifBlank { titleOf(n.brief) },
             brief = n.brief.trim().take(8_000), doneWhen = n.doneWhen?.trim()?.takeIf { it.isNotBlank() }, owner = ownerM.id,
@@ -163,7 +178,7 @@ object TaskEngine {
         c.db.putTask(t)
         c.db.addActivity("task", "#${t.num} \"${t.title}\" given to ${ownerM.name} by ${nameOf(t.requester)}", memberId = ownerM.id, taskId = t.id)
         parent?.let { p -> if (p.status == TaskStatus.DOING) c.db.putTask(p.copy(status = TaskStatus.WAITING, note = "waiting on colleagues", updatedAt = now())) }
-        dispatchIfReady(t)
+        if (!n.deferDispatch) dispatchIfReady(t)
         refreshCards(t)
         t
     }
@@ -179,6 +194,7 @@ object TaskEngine {
             settle(c.db.task(t.id)!!)
             return
         }
+        if (c.db.pendingLetters().any { it.taskId == t.id && it.kind == "task" && it.to == t.owner }) return
         c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.owner, kind = "task", taskId = t.id, from = t.requester,
             text = "Start task #${t.num}.", priority = 4, rootId = t.rootId))
         Scheduler.kick()
@@ -447,8 +463,10 @@ object TaskEngine {
     // ------------------------------------------------------------------ cards
 
     fun update(t: TeamTask) {
-        c.db.putTask(t.copy(updatedAt = now()))
-        refreshCards(t)
+        val updated = t.copy(updatedAt = now())
+        c.db.putTask(updated)
+        refreshCards(updated)
+        updated.projectRunId?.let { ai.antigem.data.teams.project.ProjectRunCoordinator.refreshProgress(it) }
     }
 
     /** The card of this task, or of the nearest task above it that has one (children fold into their parent's card). */
