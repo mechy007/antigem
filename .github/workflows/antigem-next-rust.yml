@@ -15,37 +15,24 @@ on:
       - ".github/workflows/antigem-next-rust.yml"
   workflow_dispatch:
 
+# Pull-request code is untrusted. The Rust checks need no repository write access.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   rust-core:
-    name: Format, lint and test portable Rust crates
+    name: Verify format, lint and test portable Rust crates
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-
-      - name: Format the Rust workspace
-        run: cargo fmt --manifest-path rust/Cargo.toml --all
-
-      # Keep the development branch tidy while validating the exact formatted working tree.
-      # This never writes to standalone or any other branch.
-      - name: Commit formatter output to antigem-next
-        if: github.event_name == 'push' && github.ref == 'refs/heads/antigem-next'
-        run: |
-          if ! git diff --quiet -- rust; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add rust
-            git commit -m "style: format Rust workspace"
-            git push origin HEAD:antigem-next
-          fi
 
       - name: Verify formatting
         run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
