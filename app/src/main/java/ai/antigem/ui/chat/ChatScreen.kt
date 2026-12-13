@@ -54,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.*
@@ -370,6 +371,8 @@ private fun BoxScope.ChatJumpButton(
 fun ChatScreen(
     viewModel: ChatViewModel = viewModel(),
     isInFloatingWindow: Boolean = false,
+    /** False while the preserved conversation surface is hidden behind the primary workspace. */
+    isSurfaceVisible: Boolean = true,
     onOpenFullScreen: () -> Unit = {},
     onMinimizeWindow: () -> Unit = {},
     onNavigateToIde: () -> Unit = {},
@@ -378,6 +381,8 @@ fun ChatScreen(
     // null where that screen doesn't exist (the floating chat window): its header icon is then hidden
     onNavigateToNotes: (() -> Unit)? = null,
     onNavigateToFiles: (() -> Unit)? = null,
+    /** Return to AntiGem's primary project workspace from the chat surface. */
+    onNavigateToWorkspace: () -> Unit = {},
     // Y (root px) where the bottom input area starts, including the jump-to-top/bottom button that floats just above
     // it; the floating app switcher keeps above it while the keyboard is open. null while the text box is expanded over
     // the screen: the switcher then stays where the user put it, like on screens without an input box
@@ -1750,16 +1755,16 @@ fun ChatScreen(
         }
     }
 
-    BackHandler(enabled = showArtifactsDrawer) {
+    BackHandler(enabled = isSurfaceVisible && showArtifactsDrawer) {
         showArtifactsDrawer = false
     }
 
-    BackHandler(enabled = conversationBackStack.isNotEmpty() && !drawerState.isOpen && drawerState.targetValue != DrawerValue.Open && !showArtifactsDrawer) {
+    BackHandler(enabled = isSurfaceVisible && conversationBackStack.isNotEmpty() && !drawerState.isOpen && drawerState.targetValue != DrawerValue.Open && !showArtifactsDrawer) {
         navigateBackConversation()
     }
 
     // Back shrinks the expanded text box first (registered last, so it comes before the handlers above)
-    BackHandler(enabled = inputExpanded && !drawerState.isOpen && !showArtifactsDrawer) {
+    BackHandler(enabled = isSurfaceVisible && inputExpanded && !drawerState.isOpen && !showArtifactsDrawer) {
         inputExpanded = false
     }
 
@@ -2525,6 +2530,16 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        // The chat is a workspace surface; return to the canvas without closing the conversation.
+                        if (!isInFloatingWindow) {
+                            IconButton(onClick = onNavigateToWorkspace) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Home,
+                                    contentDescription = L.common.workspace,
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
                         // Browser, Terminal and the IDE are in the floating switcher (always on)
                         if (isInFloatingWindow) {
                             IconButton(onClick = onMinimizeWindow) {

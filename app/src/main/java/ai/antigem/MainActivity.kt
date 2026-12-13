@@ -26,6 +26,7 @@ import ai.antigem.ui.browser.BrowserScreen
 import ai.antigem.ui.chat.ChatViewModel
 import ai.antigem.ui.chat.ChatViewModelHolder
 import ai.antigem.ui.ide.IdeScreen
+import ai.antigem.ui.workspace.WorkspaceScreen
 import ai.antigem.ui.components.pageSnapshotSource
 import ai.antigem.ui.components.hiddenWhileOffscreen
 import ai.antigem.i18n.L
@@ -244,6 +245,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             var previousViewMode by remember { mutableStateOf(AppViewMode.CHAT) }
+            // CHAT is the workspace shell; keep the conversation screen composed beside it to preserve drafts and scroll.
+            var showChatWithinWorkspace by androidx.compose.runtime.saveable.rememberSaveable {
+                mutableStateOf(chatViewModel.requestedViewMode.value == "CHAT")
+            }
 
             LaunchedEffect(requestedMode) {
                 requestedMode?.let { mode ->
@@ -254,6 +259,13 @@ class MainActivity : ComponentActivity() {
                         }
 
                         "CHAT" -> {
+                            showChatWithinWorkspace = true
+                            previousViewMode = currentViewMode
+                            currentViewMode = AppViewMode.CHAT
+                        }
+
+                        "WORKSPACE" -> {
+                            showChatWithinWorkspace = false
                             previousViewMode = currentViewMode
                             currentViewMode = AppViewMode.CHAT
                         }
@@ -530,9 +542,17 @@ class MainActivity : ComponentActivity() {
                             onLater = { hasSkippedInstaller = true }
                         )
                     } else {
-                        BackHandler(enabled = currentViewMode != AppViewMode.CHAT && currentViewMode != AppViewMode.BROWSER) {
-                            currentViewMode =
-                                if (previousViewMode != currentViewMode && previousViewMode != AppViewMode.BROWSER) previousViewMode else AppViewMode.CHAT
+                        BackHandler(
+                            enabled = (currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace) ||
+                                (currentViewMode != AppViewMode.CHAT && currentViewMode != AppViewMode.BROWSER)
+                        ) {
+                            if (currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace) {
+                                // Android Back from an open conversation returns to the primary workspace first.
+                                showChatWithinWorkspace = false
+                            } else {
+                                currentViewMode =
+                                    if (previousViewMode != currentViewMode && previousViewMode != AppViewMode.BROWSER) previousViewMode else AppViewMode.CHAT
+                            }
                         }
 
                         val terminalSessions by ai.antigem.data.local.LocalTerminalManager.sessions.collectAsState()
@@ -546,14 +566,25 @@ class MainActivity : ComponentActivity() {
                         val imeInsets = androidx.compose.foundation.layout.WindowInsets.ime
 
                         var previousModeForFocus by remember { mutableStateOf(currentViewMode) }
+                        var previousChatSurfaceVisible by remember { mutableStateOf(showChatWithinWorkspace) }
 
-                        LaunchedEffect(currentViewMode) {
+                        LaunchedEffect(currentViewMode, showChatWithinWorkspace) {
+                            val isKeyboardOpen = imeInsets.getBottom(density) > 0
                             if (previousModeForFocus != currentViewMode) {
-                                val isKeyboardOpen = imeInsets.getBottom(density) > 0
                                 focusCoordinator.onScreenLeaving(previousModeForFocus, isKeyboardOpen)
                                 focusCoordinator.onScreenEntering(currentViewMode, isKeyboardOpen)
                                 previousModeForFocus = currentViewMode
+                            } else if (currentViewMode == AppViewMode.CHAT &&
+                                previousChatSurfaceVisible != showChatWithinWorkspace
+                            ) {
+                                // Workspace and conversation share CHAT's mode, but must hand focus between surfaces.
+                                if (showChatWithinWorkspace) {
+                                    focusCoordinator.onScreenEntering(AppViewMode.CHAT, isKeyboardOpen)
+                                } else {
+                                    focusCoordinator.onScreenLeaving(AppViewMode.CHAT, isKeyboardOpen)
+                                }
                             }
+                            previousChatSurfaceVisible = showChatWithinWorkspace
                         }
 
                         // TalkBack only: without it the native views stay as they are (no extra work when the overview opens)
@@ -564,22 +595,73 @@ class MainActivity : ComponentActivity() {
                             ai.antigem.ui.components.LocalCoveredForTalkBack provides (showPageOverview && talkBackOn)
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
-                                // Persistent Chat Screen (Never destroyed on toggle)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
+                                ) {
+                                // One snapshot source covers whichever CHAT surface is currently visible.
+                                // Primary AntiGem workspace. It shares the existing provider, Teams and file runtimes.
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.CHAT
+                                            val isVisible = currentViewMode == AppViewMode.CHAT && !showChatWithinWorkspace
                                             alpha = if (isVisible) 1f else 0f
                                             translationX = if (isVisible) 0f else -20000f
                                         }
-                                        // its drawing, for its picture in the page overview (without the floating pills over it)
-                                        .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
-                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.CHAT && !showPageOverview)
+                                        .focusProperties { canFocus = currentViewMode == AppViewMode.CHAT && !showChatWithinWorkspace }
+                                ) {
+                                    WorkspaceScreen(
+                                        viewModel = chatViewModel,
+                                        isActive = currentViewMode == AppViewMode.CHAT && !showChatWithinWorkspace,
+                                        onOpenChat = { showChatWithinWorkspace = true },
+                                        onOpenTeams = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.TEAMS
+                                        },
+                                        onOpenIde = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.IDE
+                                        },
+                                        onOpenTerminal = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.TERMINAL
+                                        },
+                                        onOpenBrowser = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.BROWSER
+                                        },
+                                        onOpenNotes = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.NOTES
+                                        },
+                                        onOpenFiles = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.FILES
+                                        },
+                                        onOpenRun = {
+                                            previousViewMode = currentViewMode
+                                            currentViewMode = AppViewMode.RUN
+                                        }
+                                    )
+                                }
+
+                                // Conversation screen remains composed while the workspace is shown, preserving scroll and draft state.
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val isVisible = currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace
+                                            alpha = if (isVisible) 1f else 0f
+                                            translationX = if (isVisible) 0f else 20000f
+                                        }
+                                        .focusProperties { canFocus = currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace }
                                 ) {
                                     ChatScreen(
                                         viewModel = chatViewModel,
+                                        isSurfaceVisible = currentViewMode == AppViewMode.CHAT && showChatWithinWorkspace,
+                                        onNavigateToWorkspace = { showChatWithinWorkspace = false },
                                         onNavigateToIde = {
                                             previousViewMode = currentViewMode
                                             currentViewMode = AppViewMode.IDE
@@ -602,6 +684,8 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onBottomAreaTopChanged = { chatBottomAreaTop.value = it }
                                     )
+                                }
+
                                 }
 
                                 // Persistent IDE Screen (Retains open tabs, daemon connection & state)
@@ -664,6 +748,7 @@ class MainActivity : ComponentActivity() {
                                             onOpenSettings = {
                                                 previousViewMode = currentViewMode
                                                 currentViewMode = AppViewMode.CHAT
+                                                showChatWithinWorkspace = true
                                                 chatViewModel.requestSettingsSection("TERMINAL")
                                             }
                                         )
