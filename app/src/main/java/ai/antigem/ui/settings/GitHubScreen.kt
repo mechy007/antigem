@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import ai.antigem.data.daemon.ProjectItem
 import ai.antigem.data.github.GitHubManager
@@ -375,6 +377,8 @@ private const val REPO_PAGE = 30
 private fun ReposCard(state: GitHubManager.State, cardBg: Color, cardBorder: BorderStroke, onClone: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     var shown by remember { mutableIntStateOf(REPO_PAGE) }
+    var activityRepo by remember { mutableStateOf<GitHubManager.Repo?>(null) }
+    val liveState by GitHubManager.state.collectAsState()
     val q = query.trim()
     val filtered = remember(state.repos, q) {
         if (q.isEmpty()) state.repos
@@ -401,7 +405,15 @@ private fun ReposCard(state: GitHubManager.State, cardBg: Color, cardBorder: Bor
             }
             filtered.take(shown).forEachIndexed { i, repo ->
                 if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                RepoRow(repo, ownLogin = state.account?.login, onClone = { onClone(repo.cloneUrl) })
+                RepoRow(
+                    repo,
+                    ownLogin = state.account?.login,
+                    onClone = { onClone(repo.cloneUrl) },
+                    onActivity = {
+                        activityRepo = repo
+                        GitHubManager.loadRepositoryActivity(repo, force = true)
+                    }
+                )
             }
             if (filtered.size > shown) {
                 TextButton(onClick = { shown += REPO_PAGE }) { Text(L.settings.gitHub.showMoreValueLeft(filtered.size - shown)) }
@@ -410,10 +422,165 @@ private fun ReposCard(state: GitHubManager.State, cardBg: Color, cardBorder: Bor
             }
         }
     }
+    activityRepo?.let { selected ->
+        RepositoryActivityDialog(
+            repo = selected,
+            activity = liveState.repositoryActivity?.takeIf { it.fullName == selected.fullName },
+            onRefresh = { GitHubManager.loadRepositoryActivity(selected, force = true) },
+            onDismiss = { activityRepo = null }
+        )
+    }
 }
 
 @Composable
-private fun RepoRow(repo: GitHubManager.Repo, ownLogin: String?, onClone: () -> Unit) {
+private fun RepositoryActivityDialog(
+    repo: GitHubManager.Repo,
+    activity: GitHubManager.RepositoryActivity?,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Repository activity", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(repo.fullName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = onRefresh, enabled = activity?.loading != true) {
+                        Icon(Icons.Outlined.Refresh, "Refresh repository activity")
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, L.common.dismiss)
+                    }
+                }
+                HorizontalDivider()
+                if (activity == null || activity.loading) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("Loading GitHub activity…", Modifier.padding(start = 10.dp), fontSize = 12.sp)
+                    }
+                }
+                activity?.error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                    )
+                }
+                if (activity != null && !activity.loading) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ActivitySection(
+                        title = "Open pull requests",
+                        emptyText = "No open pull requests.",
+                        count = activity?.pullRequests?.size ?: 0
+                    ) {
+                        activity?.pullRequests.orEmpty().forEach { item ->
+                            RepositoryActivityRow(
+                                title = "#${item.number} · ${item.title}",
+                                subtitle = listOfNotNull(
+                                    item.author?.let { "by $it" },
+                                    if (item.draft) "draft" else null,
+                                    item.updatedAt?.take(10)
+                                ).joinToString(" · "),
+                                onClick = { openUrl(context, item.url) }
+                            )
+                        }
+                    }
+                    ActivitySection(
+                        title = "Open issues",
+                        emptyText = "No open issues.",
+                        count = activity?.issues?.size ?: 0
+                    ) {
+                        activity?.issues.orEmpty().forEach { item ->
+                            RepositoryActivityRow(
+                                title = "#${item.number} · ${item.title}",
+                                subtitle = listOfNotNull(item.author?.let { "by $it" }, item.updatedAt?.take(10)).joinToString(" · "),
+                                onClick = { openUrl(context, item.url) }
+                            )
+                        }
+                    }
+                        ActivitySection(
+                            title = "Recent Actions runs",
+                        emptyText = "No recent workflow runs.",
+                        count = activity?.workflowRuns?.size ?: 0
+                    ) {
+                        activity?.workflowRuns.orEmpty().forEach { item ->
+                            RepositoryActivityRow(
+                                title = "${item.name} · #${item.runNumber}",
+                                subtitle = listOfNotNull(
+                                    item.status,
+                                    item.conclusion,
+                                    item.branch,
+                                    item.createdAt?.take(10)
+                                ).joinToString(" · "),
+                                onClick = { openUrl(context, item.url) }
+                            )
+                        }
+                        }
+                    }
+                }
+                Text(
+                    "Read-only overview. Changes, merges and releases remain separate approval-controlled actions.",
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivitySection(
+    title: String,
+    emptyText: String,
+    count: Int,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("$title · $count", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        if (count == 0) {
+            Text(emptyText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun RepositoryActivityRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (subtitle.isNotBlank()) {
+            Text(subtitle, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun RepoRow(
+    repo: GitHubManager.Repo,
+    ownLogin: String?,
+    onClone: () -> Unit,
+    onActivity: () -> Unit
+) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
@@ -436,6 +603,8 @@ private fun RepoRow(repo: GitHubManager.Repo, ownLogin: String?, onClone: () -> 
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(L.settings.gitHub.cloneAndOpen) }, leadingIcon = { Icon(Icons.Outlined.CloudDownload, null) },
                 onClick = { menu = false; onClone() })
+            DropdownMenuItem(text = { Text("Repository activity") }, leadingIcon = { Icon(Icons.Outlined.List, null) },
+                onClick = { menu = false; onActivity() })
             DropdownMenuItem(text = { Text(L.settings.gitHub.openOnGithub) }, leadingIcon = { Icon(Icons.Outlined.OpenInBrowser, null) },
                 onClick = { menu = false; openUrl(context, repo.htmlUrl) })
             DropdownMenuItem(text = { Text(L.settings.gitHub.copyCloneUrl) }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
