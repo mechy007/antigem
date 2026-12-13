@@ -2535,7 +2535,7 @@ fun ChatScreen(
                             IconButton(onClick = onNavigateToWorkspace) {
                                 Icon(
                                     imageVector = Icons.Outlined.Home,
-                                    contentDescription = "Workspace",
+                                    contentDescription = L.common.workspace,
                                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
                                 )
                             }
