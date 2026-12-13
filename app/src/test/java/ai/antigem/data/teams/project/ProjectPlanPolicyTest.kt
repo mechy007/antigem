@@ -114,7 +114,8 @@ class ProjectPlanPolicyTest {
             status = ProjectRunStatus.COMPLETED,
             plan = plan(acceptedTask),
             planAcceptedAt = 10L,
-            finalAcceptanceSummary = null
+            finalAcceptanceSummary = "Everything looks ready.",
+            finalAcceptanceVerdict = "ISSUES"
         )
         assertTrue(ProjectRunPolicy.validateRun(run)!!.contains("final PASS decision"))
     }
