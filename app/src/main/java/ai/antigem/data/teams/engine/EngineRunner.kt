@@ -223,7 +223,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         append_system_prompt = setup.persona,
         mcp_servers = JsonObject(emptyMap()),
         strict_mcp = true,
-        tools = listOf("Read", "Grep", "Glob", "WebSearch", "WebFetch"),
+        tools = listOf("Read", "Grep", "Glob"),
         allowed_tools = emptyList(),
         ask_tools = emptyList()
     )
@@ -232,7 +232,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
     private suspend fun applyOpenCodePlanningAgent(setup: Setup) {
         val planningPermissions = buildJsonArray {
             add(rule("*", "deny"))
-            listOf("read", "glob", "grep", "webfetch", "websearch").forEach { add(rule(it, "allow")) }
+            listOf("read", "glob", "grep").forEach { add(rule(it, "allow")) }
         }
         val change = buildJsonObject {
             put("agents", buildJsonObject {
