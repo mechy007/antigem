@@ -148,7 +148,9 @@ fun WorkspaceScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(context) {
-        WorkspaceStore.initialize(context)
+        WorkspaceStore.initialize(context)?.let {
+            workspaceError = L.workspace.main.couldNotSaveCanvas(it.message ?: L.workspace.main.storageError)
+        }
         runCatching { WorkspaceCollaboration.initialize(context) }
             .onFailure { workspaceError = L.workspace.main.collaborationError(it.message ?: L.workspace.main.storageError) }
     }
