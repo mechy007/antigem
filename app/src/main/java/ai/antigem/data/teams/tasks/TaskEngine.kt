@@ -149,7 +149,7 @@ object TaskEngine {
             require(stableId.matches(Regex("^k_[A-Za-z0-9_-]{8,48}$"))) { "The coordinator supplied an invalid stable task ID." }
             c.db.task(stableId)?.let { existing ->
                 require(existing.projectRunId == effectiveProjectRunId &&
-                    existing.owner in (projectRun?.workerMemberIds ?: emptyList()) &&
+                    existing.owner == ownerM.id &&
                     existing.brief.trim().equals(n.brief.trim(), true)) {
                     "The stable project task ID already belongs to a different task."
                 }
