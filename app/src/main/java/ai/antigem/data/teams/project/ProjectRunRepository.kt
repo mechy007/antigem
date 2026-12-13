@@ -36,7 +36,7 @@ object ProjectRunRepository {
                 memberId = member.id,
                 agentId = member.agentKind.name,
                 modelId = model,
-                effort = health.effort.ifBlank { member.workChoice.effort.trim() }
+                effort = health.effort
             )
         }
 
@@ -53,7 +53,7 @@ object ProjectRunRepository {
                 memberId = boss.id,
                 agentId = boss.agentKind.name,
                 modelId = bossModel,
-                effort = bossHealth.effort.ifBlank { boss.talk.effort.trim() }
+                effort = bossHealth.effort
             ),
             workers = workerSnapshots,
             assignmentMode = assignmentMode,
