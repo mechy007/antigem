@@ -7,6 +7,7 @@ import ai.antigem.data.teams.TaskStatus
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.TeamTask
 import ai.antigem.data.teams.project.AssignmentMode
+import ai.antigem.data.teams.project.ProjectPlanPolicy
 import ai.antigem.data.teams.project.ProjectRunPolicy
 import ai.antigem.data.teams.project.ProjectRunStatus
 import ai.antigem.data.teams.mail.Scheduler
