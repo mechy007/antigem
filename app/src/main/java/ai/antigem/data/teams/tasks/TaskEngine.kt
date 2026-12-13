@@ -185,7 +185,6 @@ object TaskEngine {
                     existing.parent == null &&
                     existing.rootId == existing.id &&
                     existing.userWords == projectRun?.objective &&
-                    existing.needs.isEmpty() &&
                     existing.owner == ownerM.id &&
                     existing.title == n.title.trim().take(60) &&
                     existing.brief.trim().equals(n.brief.trim(), true) &&
