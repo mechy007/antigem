@@ -91,7 +91,7 @@ object TaskEngine {
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
-            if (run.status !in ProjectRunStatus.ACTIVE) error("This project run is no longer accepting tasks.")
+            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting new tasks in its current state.")
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
             if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
         }
