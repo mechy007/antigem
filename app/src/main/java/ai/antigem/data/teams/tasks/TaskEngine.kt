@@ -112,6 +112,7 @@ object TaskEngine {
                 n.userWords == run.objective &&
                 n.stableId == ProjectPlanPolicy.stableTaskId(run.id, proposedTask.id) &&
                 proposedTask.assignedWorkerId == ownerM.id &&
+                proposedTask.assignedReviewerId == n.reviewer &&
                 proposedTask.title == n.title.trim().take(60) &&
                 proposedTask.brief == n.brief.trim().take(8_000) &&
                 proposedTask.doneWhen == n.doneWhen?.trim()?.takeIf { it.isNotBlank() } &&
@@ -194,6 +195,7 @@ object TaskEngine {
                     existing.rootId == existing.id &&
                     existing.userWords == projectRun?.objective &&
                     existing.owner == ownerM.id &&
+                    existing.reviewer == n.reviewer &&
                     existing.title == n.title.trim().take(60) &&
                     existing.brief.trim().equals(n.brief.trim(), true) &&
                     existing.doneWhen == n.doneWhen?.trim()?.takeIf { it.isNotBlank() } &&
