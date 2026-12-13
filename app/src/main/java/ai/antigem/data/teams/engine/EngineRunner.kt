@@ -253,7 +253,8 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         }).onFailure { Log.w(TAG, "remove OpenCode Planning Model agent: ${it.message}") }
     }
 
-    private fun openCodePlanningAgentId(sessionId: String) = "plan-" + openCodeAgentId(sessionId)
+    // OpenCode's bridge accepts only agent IDs matching ^crew-[A-Za-z0-9_-]{1,64}$.
+    private fun openCodePlanningAgentId(sessionId: String) = openCodeAgentId("plan-" + sessionId)
 
     /** Agents that only get the persona as a hidden block in the message (no system prompt of their own). */
     fun personaInMessage(agent: AgentKind) = agent == AgentKind.AGY || agent == AgentKind.DSH
