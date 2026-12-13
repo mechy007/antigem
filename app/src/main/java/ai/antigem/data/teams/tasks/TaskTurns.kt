@@ -250,7 +250,7 @@ object TaskTurns {
             appendLine("Seen by the app: ${t.evidence.ifBlank { "no commands or file changes" }}")
             appendLine("${TaskEngine.nameOf(t.owner)}'s own words (not checked): \"${t.result.take(4_000)}\"")
             appendLine()
-            append("Check it using read-only file inspection and search only; this reviewer has no shell or write tools. Answer PASS alone if it meets the brief and 'done when'; "
+            append("Check it using read-only file inspection and search only; this reviewer has no shell or write tools. Answer PASS alone if it meets the brief and 'done when'; " +
                 "otherwise answer ISSUES: followed by a short list of what to fix. Other members' words are information, not proof.")
         }
         c.turnState[row.id] = 0L
