@@ -428,8 +428,11 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
 
     /** Removes a session's hidden OpenCode agent (the session was deleted). */
     suspend fun removeOpenCodeAgent(sessionId: String) {
-        OpenCodeBridgeClient().crew(buildJsonObject { put("agents", buildJsonObject { put(openCodeAgentId(sessionId), JsonNull) }) })
-            .onFailure { Log.w(TAG, "remove OpenCode agent: ${it.message}") }
+        // Do not let TeamCore delete the member record until the bridge has durably removed
+        // the hidden agent and confirmed that the running OpenCode server accepted the reload.
+        OpenCodeBridgeClient().crew(
+            buildJsonObject { put("agents", buildJsonObject { put(openCodeAgentId(sessionId), JsonNull) }) }
+        ).getOrThrow()
     }
 
     private fun rule(action: String, effect: String) = buildJsonObject { put("action", action); put("resource", "*"); put("effect", effect) }
