@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +49,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Divider
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -79,6 +83,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.antigem.data.teams.ChatKind
 import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.teams.Access
+import ai.antigem.data.teams.collaboration.WorkspaceCollaboration
 import ai.antigem.data.teams.tasks.TaskEngine
 import ai.antigem.data.workspace.WorkspaceNote
 import ai.antigem.data.workspace.WorkspaceCanvasPosition
@@ -118,6 +124,7 @@ fun WorkspaceScreen(
     val teams by TeamCore.teams.collectAsState()
     val teamVersion by TeamCore.version.collectAsState()
     val teamWorking = remember(members, teamVersion) { members.associate { it.id to TeamCore.isWorking(it.id) } }
+    val collaboration by WorkspaceCollaboration.state.collectAsState()
     val conversations by viewModel.conversations.collectAsState()
     val currentConversation by viewModel.currentConversation.collectAsState()
     val isUploading by viewModel.isUploadingAttachment.collectAsState()
@@ -129,6 +136,9 @@ fun WorkspaceScreen(
     var noteTitle by rememberSaveable { mutableStateOf("") }
     var noteBody by rememberSaveable { mutableStateOf("") }
     var taskDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var collaborationDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var collaborationObjective by rememberSaveable { mutableStateOf("") }
+    var selectedCollaborationMembers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var taskTarget by rememberSaveable { mutableStateOf("") }
     var taskTitle by rememberSaveable { mutableStateOf("") }
     var taskBrief by rememberSaveable { mutableStateOf("") }
@@ -553,6 +563,69 @@ fun WorkspaceScreen(
                                     Text(L.workspace.main.andMore(members.size - 6), style = MaterialTheme.typography.labelSmall)
                                 }
                             }
+                            val eligibleMembers = members.filter { Access.rank(it.access) <= Access.rank(Access.READ) }
+                            Button(
+                                onClick = {
+                                    collaborationObjective = prompt.trim()
+                                    selectedCollaborationMembers = eligibleMembers.take(3).map { it.id }.toSet()
+                                    collaborationDialogOpen = true
+                                },
+                                enabled = eligibleMembers.size >= 2 && !collaboration.isRunning
+                            ) { Text(L.workspace.main.runAiReview) }
+                            if (collaboration.id.isNotBlank()) {
+                                Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(
+                                    when (collaboration.phase) {
+                                        "independent_analysis" -> L.workspace.main.independentAnalysis
+                                        "peer_review" -> L.workspace.main.peerReview
+                                        "arbitration" -> L.workspace.main.arbitration
+                                        "completed" -> L.workspace.main.completed
+                                        "failed" -> L.workspace.main.failed
+                                        else -> collaboration.phase
+                                    } + " · " + L.workspace.main.participants(collaboration.participantIds.size),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                collaboration.analyses.forEach { result ->
+                                    Text(
+                                        L.workspace.main.agentAnalysis(result.memberName, result.provider, result.status),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        result.text.ifBlank { result.error ?: L.workspace.main.resultUnavailable }.take(700),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 5,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                collaboration.reviews.forEach { result ->
+                                    Text(
+                                        L.workspace.main.agentReview(result.memberName, result.status),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        result.text.ifBlank { result.error ?: L.workspace.main.resultUnavailable }.take(500),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                collaboration.decision?.let { decision ->
+                                    Text(L.workspace.main.decision, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        decision.text.ifBlank { decision.error ?: L.workspace.main.resultUnavailable }.take(2_000),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                collaboration.error?.let {
+                                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text(L.workspace.main.notExecuted, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Text(L.workspace.main.noCollaborationYet, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -641,6 +714,81 @@ fun WorkspaceScreen(
                 )
             }
         }
+    }
+
+    if (collaborationDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!collaboration.isRunning) collaborationDialogOpen = false },
+            title = { Text(L.workspace.main.collaborationTitle) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(max = 480.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(L.workspace.main.collaborationDescription, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = collaborationObjective,
+                        onValueChange = { collaborationObjective = it.take(8_000) },
+                        label = { Text(L.workspace.main.collaborationObjective) },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(L.workspace.main.chooseMembers, fontWeight = FontWeight.SemiBold)
+                    Text(L.workspace.main.reviewAccessOnly, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    members.forEach { member ->
+                        val canReview = Access.rank(member.access) <= Access.rank(Access.READ)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = member.id in selectedCollaborationMembers,
+                                enabled = canReview && !collaboration.isRunning,
+                                onCheckedChange = { checked ->
+                                    selectedCollaborationMembers = if (checked) {
+                                        selectedCollaborationMembers + member.id
+                                    } else {
+                                        selectedCollaborationMembers - member.id
+                                    }
+                                }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(member.name, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${member.agentKind.name} · ${member.workChoice.model.ifBlank { member.talk.model }.ifBlank { "default model" }} · ${member.access}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !collaboration.isRunning && collaborationObjective.isNotBlank() &&
+                        selectedCollaborationMembers.size in 2..WorkspaceCollaboration.MAX_PARTICIPANTS,
+                    onClick = {
+                        val objective = collaborationObjective.trim()
+                        val selected = selectedCollaborationMembers.toList()
+                        scope.launch {
+                            try {
+                                collaborationDialogOpen = false
+                                WorkspaceCollaboration.run(objective, selected)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                workspaceError = L.workspace.main.collaborationError(error.message ?: error::class.java.simpleName)
+                            }
+                        }
+                    }
+                ) { Text(L.workspace.main.startCollaboration) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { collaborationDialogOpen = false },
+                    enabled = !collaboration.isRunning
+                ) { Text(L.workspace.main.cancel) }
+            }
+        )
     }
 
     if (taskDialogOpen) {
