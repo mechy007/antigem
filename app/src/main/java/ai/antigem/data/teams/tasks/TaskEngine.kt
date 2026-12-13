@@ -113,7 +113,7 @@ object TaskEngine {
                 proposedTask.assignmentSource == n.assignmentSource &&
                 proposedTask.assignmentReason == n.assignmentReason &&
                 n.assignmentMode == run.assignmentMode &&
-                n.assignmentLocked == (run.assignmentMode == AssignmentMode.HYBRID && proposedTask.selectedWorkerId != null)
+                n.assignmentLocked == (run.assignmentMode == AssignmentMode.HYBRID && proposedTask.assignmentSource == "hybrid_locked")
             if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
