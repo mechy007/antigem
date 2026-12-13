@@ -36,6 +36,8 @@ object TeamTurns {
         m0: Member, text: String, newTopic: Boolean, listed: Boolean, allowGlobal: Boolean,
         /** The DM topic to continue (the chat on screen); null = the member's newest topic. */
         topicId: String? = null,
+        /** Enforce the caller's non-escalation guarantee against the current saved member access. */
+        reviewOnly: Boolean = false,
         /** Hidden text the member gets with this first message (a chat handed over to it). */
         carryIn: String? = null,
         /** Hidden news for this turn (a colleague's answer); the visible [text] is then only a marker. */
@@ -43,6 +45,9 @@ object TeamTurns {
         onSent: (nativeId: String) -> Unit = {}
     ): TurnReply = lock(m0.id).withLock {
         val m = c.member(m0.id) ?: return@withLock TurnReply("failed", "", "The member was deleted", null, null, 0)
+        if (reviewOnly && Access.rank(m.access) > Access.rank(Access.READ)) {
+            return@withLock TurnReply("failed", "", "Review-only collaboration stopped because this member's access is now above Read.", null, null, 0)
+        }
         if (m.paused) return@withLock TurnReply("failed", "", "${m.name} is paused", null, null, 0)
         val h = healthy(m)
         if (!h.ok) return@withLock TurnReply("failed", "", "${m.name} can't work: ${h.reason}", null, null, 0)
