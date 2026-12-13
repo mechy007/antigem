@@ -127,7 +127,11 @@ object TaskEngine {
             if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
-            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS && !materializingPlanTask) {
+            val workerChildTask = run.planAcceptedAt != null &&
+                parent?.projectRunId == run.id &&
+                !parent.settled &&
+                parent.owner == n.requester
+            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS && !materializingPlanTask && !workerChildTask) {
                 error("This project run is not accepting new tasks in its current state.")
             }
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
