@@ -141,6 +141,9 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
      */
     suspend fun startPlanning(agent: AgentKind, setup: Setup): EngineSession {
         ai.antigem.data.teams.project.PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
+        require(setup.persona.contains(ai.antigem.data.teams.project.PlanningProviderPolicy.READ_ONLY_PERSONA_MARKER)) {
+            "Build the Planning Model setup with TeamCore.planningSetupFor so it has no team tools and an explicit read-only persona."
+        }
         require(setup.sessionId.isNotBlank()) { "A Planning Model session needs a stable session ID." }
         require(setup.model.isNotBlank()) { "A Planning Model session needs an explicit captured model ID." }
         val isolated = planningOnlySetup(setup)
@@ -179,9 +182,12 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         }
     }
 
-    /** Reattaches a persisted Planning Model chat while reapplying its no-tools policy before any new turn. */
+    /** Reattaches a persisted Planning Model chat while reapplying its read-only policy before any new turn. */
     suspend fun attachPlanning(agent: AgentKind, nativeId: String, setup: Setup): EngineSession {
         ai.antigem.data.teams.project.PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
+        require(setup.persona.contains(ai.antigem.data.teams.project.PlanningProviderPolicy.READ_ONLY_PERSONA_MARKER)) {
+            "Build the Planning Model setup with TeamCore.planningSetupFor so it has no team tools and an explicit read-only persona."
+        }
         require(nativeId.isNotBlank()) { "A persisted Planning Model chat ID is required." }
         require(setup.sessionId.isNotBlank()) { "A Planning Model session needs a stable session ID." }
         require(setup.model.isNotBlank()) { "A Planning Model session needs an explicit captured model ID." }
@@ -211,27 +217,30 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         }
     }
 
-    /** Claude: no builtin tools, no MCP servers, strict MCP configuration, and no team broker tools. */
+    /** Claude: read/search/web tools only, no MCP servers, strict MCP configuration, and no execution tools. */
     fun claudePlanningSetup(setup: Setup) = CrewSpawnFrame(
         key = setup.key + ":planning-only",
         append_system_prompt = setup.persona,
         mcp_servers = JsonObject(emptyMap()),
         strict_mcp = true,
-        tools = emptyList(),
+        tools = listOf("Read", "Grep", "Glob", "WebSearch", "WebFetch"),
         allowed_tools = emptyList(),
         ask_tools = emptyList()
     )
 
-    /** OpenCode: an independent hidden agent with a deny-all permission rule and no AntiGem MCP registration. */
+    /** OpenCode: an independent hidden agent with read/search/web access only and no AntiGem MCP registration. */
     private suspend fun applyOpenCodePlanningAgent(setup: Setup) {
-        val denyAll = buildJsonArray { add(rule("*", "deny")) }
+        val planningPermissions = buildJsonArray {
+            add(rule("*", "deny"))
+            listOf("read", "glob", "grep", "webfetch", "websearch").forEach { add(rule(it, "allow")) }
+        }
         val change = buildJsonObject {
             put("agents", buildJsonObject {
                 put(openCodePlanningAgentId(setup.sessionId), buildJsonObject {
                     put("system", setup.persona)
                     put("mode", "primary")
                     put("hidden", true)
-                    put("permissions", denyAll)
+                    put("permissions", planningPermissions)
                 })
             })
         }
@@ -240,9 +249,10 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
     }
 
     private fun planningOnlySetup(setup: Setup) = setup.copy(
-        key = setup.key + ":planning-only",
+        key = setup.key + ":planning-read-only",
         token = "",
-        access = Access.TALK,
+        access = Access.READ,
+        persona = setup.persona + "\n\n## Planning Model operating charter\nYou are the single Planning Model boss. Analyze and decompose the objective; propose bounded tasks, dependencies, worker capability needs, risks, and acceptance criteria. You may inspect files and search, but must not execute or dispatch work. AntiGem's project coordinator owns assignment and dispatch. Do not claim tasks are complete without coordinator-supplied execution evidence.",
         title = "Planning only · " + setup.title
     )
 
