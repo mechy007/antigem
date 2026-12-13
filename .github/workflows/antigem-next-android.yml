@@ -41,10 +41,9 @@ on:
 permissions:
   contents: read
 
-# Keep the active validation run alive when another commit arrives. GitHub keeps
-# one pending run per group and replaces an older pending run with the newest.
+# Versioned group avoids any stale pending entry left by the previous group.
 concurrency:
-  group: antigem-next-android-${{ github.event.pull_request.number || github.ref }}
+  group: antigem-next-android-v2-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
