@@ -81,6 +81,14 @@ object TeamCore {
         files.root.mkdirs()
         db = TeamsDb(app, files.dbFile)
         engine = EngineRunner(app, scope, vm)
+        // Initialize and probe the portable Rust core at the same lifecycle boundary as Teams.
+        // A missing native library is diagnostic only; existing provider sessions remain available.
+        val rustRuntime = ai.antigem.data.rust.NativeRuntimeBridge.runtimeInfo()
+        if (rustRuntime == null) {
+            Log.w(TAG, "Rust runtime unavailable; native token/context operations are disabled")
+        } else {
+            Log.i(TAG, "Rust runtime ready: $rustRuntime")
+        }
         // a member's chat on the normal chat screen keeps its persona and tools
         AgentTeamLinks.claude = { id -> screenSetup(id)?.let { engine.claudeSetup(it) } }
         AgentTeamLinks.codex = { id -> screenSetup(id)?.let { engine.codexSetup(it) } }

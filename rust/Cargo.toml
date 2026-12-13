@@ -9,6 +9,7 @@ members = [
     "crates/workspace-schema",
     "crates/github-integration",
     "crates/execution-policy",
+    "crates/antigem-android-bridge",
 ]
 
 [workspace.package]

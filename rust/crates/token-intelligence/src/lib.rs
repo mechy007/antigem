@@ -67,7 +67,7 @@ pub enum UnknownLimitPolicy {
     AllowWithWarning,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RequestEnvelope {
     pub input_tokens: u64,
     pub output_tokens: u64,

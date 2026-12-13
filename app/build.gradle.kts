@@ -155,6 +155,40 @@ val apkSuffix = when {
     else -> ""
 }
 
+// The portable Rust runtime is packaged as an Android JNI library. Developers without Rust installed
+// may explicitly skip it with -PskipRustAndroidBridge=true; the app then reports native features unavailable.
+val rustJniLibsDir = layout.buildDirectory.dir("generated/rustJniLibs")
+val rustTargetAbis = if (isX86) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a")
+val skipRustAndroidBridge = providers.gradleProperty("skipRustAndroidBridge")
+    .map { it.toBoolean() }
+    .orElse(false)
+val buildRustAndroidBridge = tasks.register<Exec>("buildRustAndroidBridge") {
+    group = "build"
+    // cargo-ndk probes workspace metadata before forwarding Cargo arguments; the Cargo workspace lives in rust/.
+    workingDir(rootProject.file("rust"))
+    // Gradle cannot persist this Exec task's project-derived environment in the configuration cache.
+    notCompatibleWithConfigurationCache("cargo-ndk resolves its workspace from the Rust subdirectory")
+    description = "Builds AntiGem's Rust core for the selected Android ABI and packages its JNI library."
+    onlyIf { !skipRustAndroidBridge.get() }
+    val args = mutableListOf("cargo", "ndk")
+    rustTargetAbis.forEach { abi ->
+        args += listOf("-t", abi)
+    }
+    args += listOf(
+        "-o", rustJniLibsDir.get().asFile.absolutePath,
+        "build", "--release",
+        "--manifest-path", rootProject.file("rust/crates/antigem-android-bridge/Cargo.toml").absolutePath
+    )
+    commandLine(args)
+    outputs.dir(rustJniLibsDir)
+    inputs.files(fileTree(rootProject.file("rust")) {
+        include("**/*.rs", "**/Cargo.toml", "Cargo.lock")
+    })
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(buildRustAndroidBridge)
+}
+
 android {
     namespace = "ai.antigem"
     compileSdk = 37
@@ -185,6 +219,7 @@ android {
 
     // the glibc runtime of this build's CPU (assets/glibc-min-<abi>.tar.xz)
     sourceSets.getByName("main").assets.srcDir("src/abi/$targetAbi/assets")
+    sourceSets.getByName("main").jniLibs.srcDir(rustJniLibsDir.get().asFile)
     // a beta release is "AntiGem Beta" on the home screen (src/beta/res); debug builds stay "AntiGem Dev"
     if (isBetaBuild) sourceSets.getByName("release").res.srcDir("src/beta/res")
 
