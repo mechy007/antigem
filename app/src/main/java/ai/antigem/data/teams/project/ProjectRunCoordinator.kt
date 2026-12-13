@@ -16,7 +16,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -245,7 +244,7 @@ object ProjectRunCoordinator {
                 run = run.copy(plan = routedPlan, planningError = null, updatedAt = now())
                 TeamCore.db.putProjectRun(run)
 
-                val stableIds = routedPlan.tasks.associate { it.id to stableTaskId(run.id, it.id) }
+                val stableIds = routedPlan.tasks.associate { it.id to ProjectPlanPolicy.stableTaskId(run.id, it.id) }
                 val materialized = mutableListOf<ai.antigem.data.teams.TeamTask>()
                 try {
                     for (task in routedPlan.tasks) {
@@ -379,7 +378,8 @@ object ProjectRunCoordinator {
             capabilities = snapshot.capabilities.toSet(),
             executionTargets = emptySet(),
             healthy = health.ok && modelMatches && effortMatches,
-            available = TeamCore.memberLocks[snapshot.memberId]?.isLocked != true,
+            // Busy members are queued by the existing Scheduler; a held lock is not a lack of capability.
+            available = true,
             paused = TeamCore.isPaused(current),
             quotaAvailable = true, // user-originated project work follows the existing user-work budget exemption
             permissionAllowed = Access.rank(current.access) >= Access.rank(Access.EDIT),
@@ -477,14 +477,6 @@ object ProjectRunCoordinator {
             updatedAt = now()
         )
         runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
-    }
-
-    private fun stableTaskId(runId: String, planTaskId: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$runId:$planTaskId".toByteArray())
-            .take(12)
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        return "k_project_$digest"
     }
 
     private fun now() = System.currentTimeMillis()
