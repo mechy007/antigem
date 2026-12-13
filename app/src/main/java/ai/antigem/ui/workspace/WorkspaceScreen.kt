@@ -254,7 +254,7 @@ fun WorkspaceScreen(
                                                     progress != null -> L.workspace.main.uploadingPercent((progress * 100).toInt())
                                                     attachment.isImage -> L.workspace.main.imageType(attachment.mimeType ?: "image")
                                                     attachment.isAudio -> L.workspace.main.audioType(attachment.mimeType ?: "audio")
-                                                    else -> attachment.mimeType ?: "File"
+                                                    else -> attachment.mimeType ?: L.workspace.main.file
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -286,7 +286,7 @@ fun WorkspaceScreen(
                         IconButton(
                             enabled = (prompt.isNotBlank() || attachments.isNotEmpty()) && currentConversation?.readOnly != true,
                             onClick = {
-                                val message = prompt.trim().ifBlank { "Please review the attached files." }
+                                val message = prompt.trim().ifBlank { L.workspace.main.pleaseReviewAttachments }
                                 scope.launch {
                                     if (viewModel.currentConversation.value == null) {
                                         viewModel.startNewChat()
@@ -300,7 +300,7 @@ fun WorkspaceScreen(
                                         onOpenChat()
                                     } else {
                                         ai.antigem.ui.components.AppToastHelper.showToast(
-                                            "No agent chat is ready. Open Chat and select an available agent first.",
+                                            L.workspace.main.noAgentChatReady,
                                             ai.antigem.ui.components.ChatToastType.ERROR
                                         )
                                     }
@@ -311,7 +311,7 @@ fun WorkspaceScreen(
                         }
                     }
                     Text(
-                        "Uses your current provider session and AntiGem's normal attachment handling.",
+                        L.workspace.main.usesCurrentProviderSession,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 8.dp, top = 4.dp)
@@ -402,10 +402,10 @@ fun WorkspaceScreen(
                                 subtitle = L.workspace.main.currentProviderSession,
                                 position = canvasPositions["chat"] ?: WorkspaceCanvasPosition("chat", 16, 16),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
-                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
+                                onMoveFailed = { error -> workspaceError = L.workspace.main.couldNotSaveCanvas(error.message ?: L.workspace.main.storageError) }
                             ) {
                                 Text(
-                                    "Continue a conversation or give the active agent a multimodal task.",
+                                    L.workspace.main.continueConversation,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -417,7 +417,7 @@ fun WorkspaceScreen(
                                 subtitle = L.workspace.main.teamSubtitle(members.size, teams.size),
                                 position = canvasPositions["team"] ?: WorkspaceCanvasPosition("team", 350, 16),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
-                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
+                                onMoveFailed = { error -> workspaceError = L.workspace.main.couldNotSaveCanvas(error.message ?: L.workspace.main.storageError) }
                             ) {
                                 Text(
                                     L.workspace.main.workingAvailable(members.count { teamWorking[it.id] == true }, members.count { teamWorking[it.id] != true && !it.paused }),
@@ -440,7 +440,7 @@ fun WorkspaceScreen(
                                 subtitle = L.workspace.main.pickUpConversations,
                                 position = canvasPositions["recent"] ?: WorkspaceCanvasPosition("recent", 16, 250),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
-                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
+                                onMoveFailed = { error -> workspaceError = L.workspace.main.couldNotSaveCanvas(error.message ?: L.workspace.main.storageError) }
                             ) {
                                 if (recentConversations.isEmpty()) {
                                     Text(L.workspace.main.noConversations, style = MaterialTheme.typography.bodySmall)
@@ -467,11 +467,11 @@ fun WorkspaceScreen(
                                 subtitle = L.workspace.main.savedNotes(notes.size),
                                 position = canvasPositions["notes"] ?: WorkspaceCanvasPosition("notes", 350, 250),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
-                                onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
+                                onMoveFailed = { error -> workspaceError = L.workspace.main.couldNotSaveCanvas(error.message ?: L.workspace.main.storageError) }
                             ) {
                                 val latest = notes.firstOrNull()
                                 Text(
-                                    latest?.title ?: "Keep decisions and useful context here.",
+                                    latest?.title ?: L.workspace.main.keepDecisions,
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -595,7 +595,7 @@ fun WorkspaceScreen(
             if (notes.isEmpty()) {
                 item {
                     Text(
-                        "No notes yet. Create a note to keep decisions, prompts and project context beside your agents.",
+                        L.workspace.main.noNotesYet,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -615,7 +615,7 @@ fun WorkspaceScreen(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (error: Exception) {
-                                            workspaceError = "Could not delete note: ${error.message ?: "storage error"}"
+                                            workspaceError = L.workspace.main.couldNotDeleteNote(error.message ?: L.workspace.main.storageError)
                                         }
                                     }
                                 }) {
@@ -623,7 +623,7 @@ fun WorkspaceScreen(
                                 }
                             }
                             Text(
-                                note.body.ifBlank { "Empty note" },
+                                note.body.ifBlank { L.workspace.main.emptyNote },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 5,
@@ -661,7 +661,7 @@ fun WorkspaceScreen(
                         singleLine = true
                     )
                     Text(
-                        "Available teams: " + TeamCore.teams.value.joinToString { it.name }.ifBlank { "none configured" },
+                        L.workspace.main.availableTeams(TeamCore.teams.value.joinToString { it.name }.ifBlank { L.workspace.main.noneConfigured }),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -718,16 +718,16 @@ fun WorkspaceScreen(
                         ).onSuccess { task ->
                             taskDialogOpen = false
                             ai.antigem.ui.components.AppToastHelper.showToast(
-                                "Task #${task.num} accepted by the Teams task engine.",
+                                L.workspace.main.taskAccepted(task.num),
                                 ai.antigem.ui.components.ChatToastType.INFO
                             )
                             onOpenTeams()
                         }.onFailure { error ->
-                            taskError = error.message ?: "The task could not be created."
+                            taskError = error.message ?: L.workspace.main.taskFailed
                         }
                     },
                     enabled = taskTarget.isNotBlank() && taskBrief.isNotBlank()
-                ) { Text("Assign task") }
+                ) { Text(L.workspace.main.assignTask) }
             },
             dismissButton = {
                 TextButton(onClick = { taskDialogOpen = false }) { Text(L.workspace.main.cancel) }
@@ -766,12 +766,12 @@ fun WorkspaceScreen(
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
-                                workspaceError = "Could not save note: ${error.message ?: "storage error"}"
+                                workspaceError = L.workspace.main.couldNotSaveNote(error.message ?: L.workspace.main.storageError)
                             }
                         }
                     },
                     enabled = noteTitle.isNotBlank() || noteBody.isNotBlank()
-                ) { Text("Save") }
+                ) { Text(L.workspace.main.save) }
             },
             dismissButton = {
                 TextButton(onClick = { noteDialogOpen = false }) { Text(L.workspace.main.cancel) }
@@ -899,7 +899,7 @@ private fun RecentConversationCard(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    conversation.title.ifBlank { "Untitled conversation" },
+                    conversation.title.ifBlank { L.workspace.main.untitledConversation },
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
