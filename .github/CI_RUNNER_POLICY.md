@@ -35,6 +35,7 @@ The repository is public, so standard GitHub-hosted runners are currently covere
 ## Security rules
 
 - Pull-request validation uses read-only repository permissions.
+- Pull-request checkout steps must disable persisted Git credentials; validation code does not need the repository token after checkout.
 - CI must not push commits, update branches, merge pull requests, publish releases, or access signing secrets.
 - Formatting is checked with `cargo fmt --check`; CI must not auto-format and commit changes.
 - Release publishing remains isolated in the release workflow and must only run through its intended protected release path.
