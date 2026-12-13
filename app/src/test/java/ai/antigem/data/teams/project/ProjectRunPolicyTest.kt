@@ -88,7 +88,7 @@ class ProjectRunPolicyTest {
     }
 
     @Test fun terminalProjectRunsCannotBeReopened() {
-        val completed = run().copy(status = ProjectRunStatus.COMPLETED)
+        val completed = completedRun()
         assertTrue(ProjectRunPolicy.validateUpdate(completed, completed.copy(status = ProjectRunStatus.RUNNING, updatedAt = completed.updatedAt + 1)) != null)
     }
 
