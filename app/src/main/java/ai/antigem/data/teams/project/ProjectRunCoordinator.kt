@@ -474,6 +474,7 @@ object ProjectRunCoordinator {
                 if (needsSecureReattach) {
                     savedRow = savedRow.copy(readOnlyRole = "planning", setupHash = setup.key)
                     TeamCore.db.putSession(savedRow)
+                    TeamCore.refreshHidden()
                     TeamCore.live.remove(sessionId)?.let { previous ->
                         try {
                             previous.stop()
@@ -491,9 +492,24 @@ object ProjectRunCoordinator {
                 } else {
                     TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
                 }
+                if (savedRow.nativeChatId != session.nativeId) {
+                    // OpenCode may recreate a local-only unsent chat after restart. Persist the new
+                    // native ID before any turn so subsequent acceptance attempts reattach to it.
+                    savedRow = savedRow.copy(nativeChatId = session.nativeId, setupHash = setup.key)
+                    TeamCore.db.putSession(savedRow)
+                    TeamCore.refreshHidden()
+                }
                 TeamCore.live[sessionId] = session
 
-                run = run.copy(status = ProjectRunStatus.VERIFYING, planningError = null, updatedAt = now())
+                run = run.copy(
+                    status = ProjectRunStatus.VERIFYING,
+                    planningError = null,
+                    finalAcceptanceSummary = null,
+                    finalAcceptanceIssues = emptyList(),
+                    finalAcceptanceVerdict = null,
+                    completedAt = null,
+                    updatedAt = now()
+                )
                 TeamCore.db.putProjectRun(run)
                 acceptanceStarted = true
                 TeamCore.bump()
@@ -564,11 +580,15 @@ object ProjectRunCoordinator {
                     else -> error("The final acceptance verdict must be PASS or ISSUES.")
                 }
                 TeamCore.db.putProjectRun(updated)
-                TeamCore.db.addActivity(
-                    "project_final_acceptance",
-                    "Planning Model final acceptance: ${decision.verdict.uppercase()} — ${decision.summary.take(240)}",
-                    memberId = boss.id
-                )
+                // Activity is secondary audit presentation. A logging failure must not undo or
+                // misreport a final acceptance decision that is already committed to the run row.
+                runCatching {
+                    TeamCore.db.addActivity(
+                        "project_final_acceptance",
+                        "Planning Model final acceptance: ${decision.verdict.uppercase()} — ${decision.summary.take(240)}",
+                        memberId = boss.id
+                    )
+                }
                 TeamCore.bump()
                 updated
             })
@@ -576,7 +596,7 @@ object ProjectRunCoordinator {
             throw cancelled
         } catch (failure: Exception) {
             val run = TeamCore.db.projectRun(runId)
-            if (acceptanceStarted && run != null && run.planAcceptedAt != null && run.status != ProjectRunStatus.COMPLETED) {
+            if (acceptanceStarted && run != null && run.planAcceptedAt != null && run.status == ProjectRunStatus.VERIFYING) {
                 val updated = run.copy(
                     status = ProjectRunStatus.VERIFYING,
                     planningError = failure.message?.take(2_000) ?: "Final acceptance could not be completed.",
