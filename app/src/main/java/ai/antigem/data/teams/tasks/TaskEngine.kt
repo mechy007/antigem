@@ -96,6 +96,7 @@ object TaskEngine {
         val effectiveProjectRunId = n.projectRunId ?: parent?.projectRunId
         val projectRun = effectiveProjectRunId?.let { c.db.projectRun(it) }
         val effectiveAssignmentMode = n.assignmentMode ?: parent?.assignmentMode ?: projectRun?.assignmentMode
+        var manualChildProposal = false
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
@@ -140,7 +141,7 @@ object TaskEngine {
             }
             // In Manual mode a worker may propose a child, but cannot choose its executor.
             // Keep it assigned to the proposing worker as a non-dispatched placeholder until the user reassigns it.
-            val manualChildProposal = workerChildTask && effectiveAssignmentMode == AssignmentMode.MANUAL
+            manualChildProposal = workerChildTask && effectiveAssignmentMode == AssignmentMode.MANUAL
             if (manualChildProposal) {
                 ownerM = c.member(n.requester)
                     ?: error("The proposing worker is no longer in the project roster.")
@@ -215,7 +216,9 @@ object TaskEngine {
         }
         val root = parent?.rootId
         val inRoot = root?.let { r -> c.db.tasks("rootId = ?", arrayOf(r)).size } ?: 0
-        guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
+        if (!manualChildProposal) {
+            guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
+        }
         // the same brief to the same member under one parent: the task that exists (a routine's runs are each their own)
         if (n.routineId == null && n.projectPlanTaskId == null) c.db.tasks("owner = ? AND status != ?", arrayOf(ownerM.id, TaskStatus.CANCELLED)).firstOrNull {
             it.parent == n.parent && it.requester == n.requester && it.projectRunId == effectiveProjectRunId &&
@@ -229,7 +232,8 @@ object TaskEngine {
             brief = n.brief.trim().take(8_000), doneWhen = n.doneWhen?.trim()?.takeIf { it.isNotBlank() }, owner = ownerM.id,
             team = team?.id ?: ownerM.teams.firstOrNull(), requester = n.requester, requesterSession = n.requesterSession,
             cardChat = n.cardChat, parent = parent?.id, rootId = root ?: id, depth = (parent?.depth ?: -1) + 1, needs = needs,
-            reviewer = reviewer, userWords = n.userWords ?: parent?.userWords, note = "given to ${ownerM.name}", routineId = n.routineId,
+            reviewer = reviewer, userWords = n.userWords ?: parent?.userWords,
+            note = if (manualChildProposal) "awaiting user assignment" else "given to ${ownerM.name}", routineId = n.routineId,
             projectRunId = effectiveProjectRunId, primaryCategory = effectivePrimaryCategory,
             secondaryCategories = effectiveSecondaryCategories, customCategoryName = effectiveCustomCategoryName,
             assignmentMode = effectiveAssignmentMode, assignmentLocked = n.assignmentLocked,
@@ -244,9 +248,6 @@ object TaskEngine {
         c.db.putTask(t)
         c.db.addActivity("task", "#${t.num} \"${t.title}\" given to ${ownerM.name} by ${nameOf(t.requester)}", memberId = ownerM.id, taskId = t.id)
         parent?.let { p -> if (p.status == TaskStatus.DOING) c.db.putTask(p.copy(status = TaskStatus.WAITING, note = "waiting on colleagues", updatedAt = now())) }
-        val manualChildProposal = effectiveProjectRunId != null &&
-            effectiveAssignmentMode == AssignmentMode.MANUAL &&
-            n.requester != "user" && parent != null
         if (!n.deferDispatch && !manualChildProposal) dispatchIfReady(t)
         refreshCards(t)
         t
