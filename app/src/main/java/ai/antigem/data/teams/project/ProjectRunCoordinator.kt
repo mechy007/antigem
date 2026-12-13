@@ -111,13 +111,15 @@ object ProjectRunCoordinator {
                 }
                 TeamCore.live[sessionId] = session
                 val row = TeamCore.db.session(sessionId) ?: error("Could not persist the Planning Model session.")
-                TeamCore.turnState[sessionId] = 0L
-                TeamCore.setWorking(boss.id, "planning project · ${run.objective.take(48)}")
-                val outcome = try {
-                    TurnRunner.run(session, planningPrompt(run))
-                } finally {
-                    TeamCore.turnState[sessionId] = now()
-                    TeamCore.setWorking(boss.id, null)
+                val outcome = TeamCore.memberLocks.getOrPut(boss.id) { Mutex() }.withLock {
+                    TeamCore.turnState[sessionId] = 0L
+                    TeamCore.setWorking(boss.id, "planning project · ${run.objective.take(48)}")
+                    try {
+                        TurnRunner.run(session, planningPrompt(run))
+                    } finally {
+                        TeamCore.turnState[sessionId] = now()
+                        TeamCore.setWorking(boss.id, null)
+                    }
                 }
                 val updatedRow = row.copy(lastTurnAt = outcome.endedAt, setupHash = setup.key)
                 TeamCore.db.putSession(updatedRow)
@@ -425,13 +427,15 @@ object ProjectRunCoordinator {
                 TeamCore.db.putProjectRun(run)
                 TeamCore.bump()
 
-                TeamCore.turnState[sessionId] = 0L
-                TeamCore.setWorking(boss.id, "final acceptance · ${run.objective.take(44)}")
-                val outcome = try {
-                    TurnRunner.run(session, acceptancePrompt(run, tasks))
-                } finally {
-                    TeamCore.turnState[sessionId] = now()
-                    TeamCore.setWorking(boss.id, null)
+                val outcome = TeamCore.memberLocks.getOrPut(boss.id) { Mutex() }.withLock {
+                    TeamCore.turnState[sessionId] = 0L
+                    TeamCore.setWorking(boss.id, "final acceptance · ${run.objective.take(44)}")
+                    try {
+                        TurnRunner.run(session, acceptancePrompt(run, tasks))
+                    } finally {
+                        TeamCore.turnState[sessionId] = now()
+                        TeamCore.setWorking(boss.id, null)
+                    }
                 }
                 TeamCore.db.putSession(savedRow.copy(lastTurnAt = outcome.endedAt, setupHash = setup.key))
                 TeamCore.countTurn(
