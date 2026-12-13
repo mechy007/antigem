@@ -1,0 +1,446 @@
+package ai.antigem.data.teams.project
+
+import ai.antigem.data.teams.Access
+import ai.antigem.data.teams.Letter
+import ai.antigem.data.teams.ModelChoice
+import ai.antigem.data.teams.Place
+import ai.antigem.data.teams.TaskStatus
+import ai.antigem.data.teams.TeamSession
+import ai.antigem.data.teams.TeamCore
+import ai.antigem.data.teams.health.MemberHealth
+import ai.antigem.data.teams.run.TurnRunner
+import ai.antigem.data.teams.tasks.TaskEngine
+import ai.antigem.domain.model.AgentKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Owns the trusted boundary between a read-only Planning Model and worker execution.
+ *
+ * The boss can only return a proposal. This coordinator validates it, waits for the user's
+ * approval, creates durable tasks with dispatch deferred, attaches dependency IDs, saves the
+ * accepted snapshot, and only then enqueues workers through the existing Teams scheduler.
+ */
+object ProjectRunCoordinator {
+    private val locks = ConcurrentHashMap<String, Mutex>()
+    private val planJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    suspend fun generatePlan(runId: String): Result<ProjectRun> {
+        return try {
+            Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
+                check(TeamCore.attached) { "Teams storage is not ready yet." }
+                var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
+                check(run.planAcceptedAt == null) { "This project plan has already been approved and is immutable." }
+                check(run.plan == null) { "A plan already exists. Review it or discard this run and create a new one." }
+                check(run.status in setOf(ProjectRunStatus.PLANNING, ProjectRunStatus.BLOCKED)) {
+                    "This project run cannot start planning from its current state."
+                }
+
+                val sessionId = run.planningSessionId ?: ("plan_" + run.id.removePrefix("run_"))
+                run = run.copy(
+                    planningSessionId = sessionId,
+                    status = ProjectRunStatus.PLANNING,
+                    planningError = null,
+                    updatedAt = now()
+                )
+                TeamCore.db.putProjectRun(run)
+                TeamCore.bump()
+
+                val snapshot = run.planningModel
+                val agent = runCatching { AgentKind.valueOf(snapshot.agentId) }.getOrNull()
+                    ?: error("The captured Planning Model provider is not supported.")
+                PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
+                val currentBoss = TeamCore.member(snapshot.memberId) ?: error("The Planning Model member is no longer available.")
+                val boss = currentBoss.copy(
+                    agent = agent.name,
+                    talk = ModelChoice(snapshot.modelId, snapshot.effort),
+                    backupModels = emptyList(),
+                    access = Access.READ
+                )
+                val health = MemberHealth.check(TeamCore.vm, boss)
+                check(health.ok) { "Planning Model unavailable: ${health.reason}" }
+                check(health.model.isBlank() || health.model == snapshot.modelId) {
+                    "The captured Planning Model '${snapshot.modelId}' is unavailable; the provider offered '${health.model}'. No substitution was made."
+                }
+                check(health.effort == snapshot.effort) {
+                    "The captured Planning Model thinking level '${snapshot.effort}' is unavailable. No substitution was made."
+                }
+
+                val setup = TeamCore.planningSetupFor(boss, sessionId, health)
+                val savedRow = TeamCore.db.session(sessionId)
+                val session = if (savedRow != null) {
+                    check(savedRow.place == Place.HELPER && savedRow.memberId == boss.id && savedRow.agent == agent) {
+                        "The saved Planning Model session metadata does not match this project run."
+                    }
+                    TeamCore.live[sessionId] ?: TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
+                } else {
+                    TeamCore.engine.startPlanning(agent, setup).also { created ->
+                        TeamCore.db.putSession(
+                            TeamSession(
+                                id = sessionId,
+                                memberId = boss.id,
+                                agent = agent,
+                                nativeChatId = created.nativeId,
+                                place = Place.HELPER,
+                                title = "Project planner · ${boss.name}",
+                                setupHash = setup.key,
+                                lastLifeSeq = TeamCore.db.lastLifeSeq(boss.id)
+                            )
+                        )
+                        TeamCore.refreshHidden()
+                    }
+                }
+                TeamCore.live[sessionId] = session
+                val row = TeamCore.db.session(sessionId) ?: error("Could not persist the Planning Model session.")
+                TeamCore.turnState[sessionId] = 0L
+                TeamCore.setWorking(boss.id, "planning project · ${run.objective.take(48)}")
+                val outcome = try {
+                    TurnRunner.run(session, planningPrompt(run))
+                } finally {
+                    TeamCore.turnState[sessionId] = now()
+                    TeamCore.setWorking(boss.id, null)
+                }
+                val updatedRow = row.copy(lastTurnAt = outcome.endedAt, setupHash = setup.key)
+                TeamCore.db.putSession(updatedRow)
+                TeamCore.countTurn(
+                    memberId = boss.id,
+                    userWork = true,
+                    usage = outcome.usage,
+                    providerId = agent.name
+                )
+                TeamCore.db.addLife(
+                    boss.id,
+                    "project planning",
+                    "Planning turn ${outcome.status}: ${outcome.error.orEmpty().take(160)}",
+                    sessionId = sessionId,
+                    at = outcome.endedAt
+                )
+                check(outcome.status == "done" && outcome.text.isNotBlank()) {
+                    outcome.error ?: "The Planning Model did not return a completed plan."
+                }
+
+                val json = extractJsonObject(outcome.text)
+                    ?: error("The Planning Model did not return a JSON plan object.")
+                val proposed = planJson.decodeFromString<ProjectPlan>(json)
+                ProjectPlanPolicy.validate(proposed)?.let { error(it) }
+                val cleanPlan = proposed.copy(tasks = proposed.tasks.map {
+                    it.copy(selectedWorkerId = null, taskId = null)
+                })
+                val updated = run.copy(
+                    plan = cleanPlan,
+                    planGeneratedAt = now(),
+                    planningError = null,
+                    status = ProjectRunStatus.WAITING_FOR_USER,
+                    updatedAt = now()
+                )
+                TeamCore.db.putProjectRun(updated)
+                TeamCore.db.addActivity(
+                    "project_plan",
+                    "Planning Model proposed ${cleanPlan.tasks.size} tasks for project run ${run.id}; waiting for user approval.",
+                    memberId = boss.id
+                )
+                TeamCore.bump()
+                updated
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            recordPlanningFailure(runId, failure.message ?: "Planning failed.")
+            Result.failure(failure)
+        }
+    }
+
+    /**
+     * Approves a plan and materializes all tasks without dispatching any of them. Dependencies
+     * are attached after every task exists. The accepted run snapshot is committed before the
+     * first worker letter is posted, so retries can resume through stable task IDs.
+     */
+    suspend fun approvePlan(runId: String, userAssignments: Map<String, String?> = emptyMap()): Result<ProjectRun> {
+        return try {
+            Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
+                check(TeamCore.attached) { "Teams storage is not ready yet." }
+                var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
+                check(run.planAcceptedAt == null) { "This plan has already been approved." }
+                val initialPlan = run.plan ?: error("Generate a plan before approving it.")
+                ProjectPlanPolicy.validate(initialPlan)?.let { error(it) }
+                check(run.status == ProjectRunStatus.WAITING_FOR_USER) { "The plan is not ready for approval." }
+
+                val assignedPlan = initialPlan.copy(tasks = initialPlan.tasks.map { task ->
+                    val selected = userAssignments[task.id]?.takeIf { it.isNotBlank() }
+                    task.copy(selectedWorkerId = selected)
+                })
+                val planRun = run.copy(plan = assignedPlan, status = ProjectRunStatus.READY, updatedAt = now())
+                val candidates = workerCandidates(planRun)
+                val decisions = assignedPlan.tasks.associate { task ->
+                    val request = AssignmentRequest(
+                        primaryCategory = task.primaryCategory,
+                        secondaryCategories = task.secondaryCategories,
+                        customCategoryName = task.customCategoryName,
+                        requiredCapabilities = task.requiredCapabilities.toSet(),
+                        mode = planRun.assignmentMode,
+                        priority = planRun.priority,
+                        selectedWorkerId = if (planRun.assignmentMode == AssignmentMode.MANUAL) task.selectedWorkerId else null,
+                        lockedWorkerId = if (planRun.assignmentMode == AssignmentMode.HYBRID) task.selectedWorkerId else null,
+                        fallbackAllowed = false
+                    )
+                    val decision = ProjectRunPolicy.assign(planRun, request, candidates)
+                    val owner = when (decision) {
+                        is AssignmentDecision.Assigned -> decision.workerId
+                        is AssignmentDecision.Blocked -> error("Task '${task.title}': ${decision.reason}")
+                        is AssignmentDecision.Invalid -> error("Task '${task.title}': ${decision.reason}")
+                    }
+                    task.id to (decision as AssignmentDecision.Assigned to owner)
+                }
+
+                // Persist user locks before creating tasks. An app restart can resume the same choices.
+                run = run.copy(plan = assignedPlan, planningError = null, updatedAt = now())
+                TeamCore.db.putProjectRun(run)
+
+                val stableIds = assignedPlan.tasks.associate { it.id to stableTaskId(run.id, it.id) }
+                val materialized = mutableListOf<ai.antigem.data.teams.TeamTask>()
+                try {
+                    for (task in assignedPlan.tasks) {
+                        val (decision, ownerId) = decisions.getValue(task.id)
+                        val reviewer = chooseReviewer(planRun, ownerId, candidates, task.requiresReview)
+                        val created = TaskEngine.create(
+                            TaskEngine.NewTask(
+                                requester = "user",
+                                requesterSession = null,
+                                to = ownerId,
+                                title = task.title,
+                                brief = task.brief,
+                                doneWhen = task.doneWhen,
+                                reviewer = reviewer,
+                                userWords = run.objective,
+                                projectRunId = run.id,
+                                primaryCategory = task.primaryCategory,
+                                secondaryCategories = task.secondaryCategories,
+                                customCategoryName = task.customCategoryName,
+                                assignmentMode = run.assignmentMode,
+                                assignmentLocked = run.assignmentMode == AssignmentMode.HYBRID && task.selectedWorkerId != null,
+                                fallbackAllowed = false,
+                                assignmentSource = decision.source,
+                                assignmentReason = decision.reason,
+                                stableId = stableIds.getValue(task.id),
+                                deferDispatch = true
+                            )
+                        ).getOrElse { throw it }
+                        materialized += created
+                    }
+
+                    val planTaskById = assignedPlan.tasks.associateBy { it.id }
+                    for (task in assignedPlan.tasks) {
+                        val actual = TeamCore.db.task(stableIds.getValue(task.id)) ?: error("A created project task disappeared.")
+                        val dependencies = task.dependencies.map { dependency -> stableIds[dependency] ?: error("Unknown dependency '$dependency'.") }
+                        TaskEngine.update(actual.copy(needs = dependencies))
+                    }
+
+                    val persistedPlan = assignedPlan.copy(tasks = assignedPlan.tasks.map { task ->
+                        task.copy(taskId = stableIds.getValue(task.id))
+                    })
+                    val accepted = run.copy(
+                        plan = persistedPlan,
+                        planAcceptedAt = now(),
+                        executionStartedAt = now(),
+                        status = ProjectRunStatus.RUNNING,
+                        startedAt = run.startedAt ?: now(),
+                        updatedAt = now(),
+                        planningError = null
+                    )
+                    TeamCore.db.putProjectRun(accepted)
+                    TeamCore.db.addActivity(
+                        "project_execution",
+                        "User approved the plan for project run ${run.id}; ${materialized.size} worker tasks were created.",
+                        memberId = run.planningMemberId
+                    )
+                    TeamCore.bump()
+                    // Dispatch is the final step: all tasks, dependencies, and the accepted run are already durable.
+                    materialized.forEach { TaskEngine.dispatchIfReady(TeamCore.db.task(it.id) ?: it) }
+                    refreshProgress(run.id)
+                    TeamCore.db.projectRun(run.id) ?: accepted
+                } catch (failure: Exception) {
+                    if (TeamCore.db.projectRun(run.id)?.planAcceptedAt == null) {
+                        materialized.forEach { TeamCore.db.deleteTask(it.id) }
+                    }
+                    throw failure
+                }
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+    }
+
+    /** Recompute project state from persisted worker tasks; called by TaskEngine on every task transition. */
+    fun refreshProgress(runId: String) {
+        if (!TeamCore.attached) return
+        val run = TeamCore.db.projectRun(runId) ?: return
+        if (run.planAcceptedAt == null || run.status in setOf(
+                ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED
+            )
+        ) return
+        val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = ProjectPlanPolicy.MAX_TASKS + 2)
+        if (tasks.isEmpty()) return
+        val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
+        val nextStatus = when {
+            allSettled && tasks.all { it.status == TaskStatus.DONE } -> ProjectRunStatus.COMPLETED
+            allSettled && tasks.all { it.status == TaskStatus.CANCELLED } -> ProjectRunStatus.CANCELLED
+            allSettled -> ProjectRunStatus.FAILED
+            tasks.any { it.status == TaskStatus.NEEDS_YOU } -> ProjectRunStatus.WAITING_FOR_USER
+            tasks.any { it.status == TaskStatus.REVIEW } -> ProjectRunStatus.REVIEW
+            else -> ProjectRunStatus.RUNNING
+        }
+        if (run.status == nextStatus) return
+        val updated = run.copy(
+            status = nextStatus,
+            completedAt = if (nextStatus in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) now() else null,
+            updatedAt = now()
+        )
+        runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
+    }
+
+    private fun workerCandidates(run: ProjectRun): List<WorkerCandidate> = run.workers.map { snapshot ->
+        val current = TeamCore.member(snapshot.memberId)
+            ?: return@map WorkerCandidate(memberId = snapshot.memberId, healthy = false, available = false)
+        val agent = runCatching { AgentKind.valueOf(snapshot.agentId) }.getOrNull()
+        if (agent == null) return@map WorkerCandidate(memberId = snapshot.memberId, healthy = false, available = false)
+        val worker = current.copy(
+            agent = agent.name,
+            work = ModelChoice(snapshot.modelId, snapshot.effort),
+            backupModels = emptyList()
+        )
+        val health = MemberHealth.check(TeamCore.vm, worker, work = true)
+        val modelMatches = health.model.isBlank() || health.model == snapshot.modelId
+        val effortMatches = health.effort == snapshot.effort
+        val previousTasks = TeamCore.db.tasks().filter { it.owner == snapshot.memberId }
+        val reviewed = previousTasks.filter { it.note.contains("reviewed by", ignoreCase = true) }
+        val quality = if (reviewed.isEmpty()) 50 else
+            (reviewed.count { it.note.contains(": pass", ignoreCase = true) } * 100 / reviewed.size).coerceIn(0, 100)
+        val durations = previousTasks.mapNotNull { task ->
+            val start = task.startedAt ?: task.createdAt
+            task.doneAt?.takeIf { it >= start }?.let { it - start }
+        }.sorted()
+        val medianDurationMs = durations.getOrNull(durations.size / 2)
+        val speed = medianDurationMs?.let { (100 - (it / 60_000L / 2).toInt()).coerceIn(0, 100) } ?: 50
+        val workload = previousTasks.count { it.status !in TaskStatus.SETTLED }
+        WorkerCandidate(
+            memberId = snapshot.memberId,
+            capabilities = snapshot.capabilities.toSet(),
+            executionTargets = emptySet(),
+            healthy = health.ok && modelMatches && effortMatches,
+            available = TeamCore.memberLocks[snapshot.memberId]?.isLocked != true,
+            paused = TeamCore.isPaused(current),
+            quotaAvailable = true, // user-originated project work follows the existing user-work budget exemption
+            permissionAllowed = Access.rank(current.access) >= Access.rank(Access.EDIT),
+            workload = workload,
+            speedScore = speed,
+            qualityScore = quality
+        )
+    }
+
+    private fun chooseReviewer(
+        run: ProjectRun,
+        ownerId: String,
+        candidates: List<WorkerCandidate>,
+        required: Boolean
+    ): String? {
+        if (!required) return null
+        val eligible = run.workers.filter { worker ->
+            worker.memberId != ownerId &&
+                PlanningProviderPolicy.supports(AgentKind.valueOf(worker.agentId)) &&
+                candidates.any { it.memberId == worker.memberId && it.healthy && it.available && !it.paused }
+        }.sortedWith(compareBy<ai.antigem.data.teams.project.ProjectModelSnapshot> {
+            candidates.first { candidate -> candidate.memberId == it.memberId }.workload
+        }.thenBy { it.memberId })
+        return eligible.firstOrNull()?.memberId
+            ?: error("This plan requires independent review, but no available Claude/OpenCode Working Model can review read-only. Add one to the worker roster or regenerate the plan without review requirements.")
+    }
+
+    private fun planningPrompt(run: ProjectRun): String = buildString {
+        appendLine("Create an implementation plan for this project. You are the read-only Planning Model boss.")
+        appendLine("Do not execute, write, edit, run commands, create tasks, select owners, or claim anything is complete. AntiGem will validate your proposal and the user must approve it before workers start.")
+        appendLine()
+        appendLine("OBJECTIVE")
+        appendLine(run.objective)
+        appendLine()
+        appendLine("WORKSPACE")
+        appendLine(run.workspaceRef ?: "No workspace path is attached.")
+        appendLine()
+        appendLine("USER ACCEPTANCE CRITERIA")
+        run.acceptanceCriteria.forEach { appendLine("- $it") }
+        appendLine()
+        appendLine("AVAILABLE WORKERS (names are informational; do not assign them)")
+        run.workers.forEach { worker ->
+            val member = TeamCore.member(worker.memberId)
+            appendLine("- ${member?.name ?: worker.memberId}: ${worker.agentId} / ${worker.modelId}; categories: ${worker.capabilities.joinToString()}")
+        }
+        appendLine()
+        appendLine("Return ONE JSON object and no Markdown fences, with this exact shape:")
+        appendLine("""{"version":1,"summary":"...","risks":["..."],"tasks":[{"id":"task-1","title":"...","brief":"...","doneWhen":"...","primaryCategory":"coding","secondaryCategories":[],"customCategoryName":null,"dependencies":[],"requiredCapabilities":[],"requiresReview":true}]}""")
+        appendLine("Rules:")
+        appendLine("- Create 1–${ProjectPlanPolicy.MAX_TASKS} bounded tasks. Use stable IDs such as task-1.")
+        appendLine("- Use categories: ${(TaskCategory.BUILT_IN + TaskCategory.CUSTOM).sorted().joinToString()}.")
+        appendLine("- Every task needs a measurable doneWhen check and a detailed, independently executable brief.")
+        appendLine("- dependencies must contain only IDs of other tasks in this response; no cycles.")
+        appendLine("- requiredCapabilities must be short capability identifiers. Category itself is also required.")
+        appendLine("- requiresReview should be true for code, security, integration, and other high-impact work; use false only when independent review adds no value.")
+        appendLine("- Do not propose deployment/release tasks; those require a separate user-approved workflow.")
+        appendLine("- Split by dependency and specialization, not arbitrary equal-sized pieces. Include integration and verification work.")
+    }
+
+    private fun extractJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        if (start < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in start until text.length) {
+            val ch = text[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return text.substring(start, index + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun recordPlanningFailure(runId: String, message: String) {
+        if (!TeamCore.attached) return
+        val run = TeamCore.db.projectRun(runId) ?: return
+        if (run.planAcceptedAt != null) return
+        val updated = run.copy(
+            planningError = message.take(2_000),
+            status = ProjectRunStatus.BLOCKED,
+            updatedAt = now()
+        )
+        runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
+    }
+
+    private fun stableTaskId(runId: String, planTaskId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$runId:$planTaskId".toByteArray())
+            .take(12)
+            .joinToString("") { "%02x".format(it) }
+        return "k_project_$digest"
+    }
+
+    private fun now() = System.currentTimeMillis()
+}
