@@ -79,6 +79,10 @@ jobs:
             agy_ide_bridge/go.sum
             netcap/go.sum
 
+      - name: Run Go bridge unit tests
+        working-directory: agy_ide_bridge
+        run: go test ./...
+
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
 
