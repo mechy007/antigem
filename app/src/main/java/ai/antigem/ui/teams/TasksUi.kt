@@ -188,7 +188,9 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
     }
     if (reassign) {
         val members by TeamCore.members.collectAsState()
-        MemberPickDialog(members.filter { it.id != t.owner }, onDismiss = { reassign = false }) { m ->
+        val runWorkers = t.projectRunId?.let { projectRunId -> TeamCore.db.projectRun(projectRunId)?.workerMemberIds?.toSet() }
+        val assignable = members.filter { member -> member.id != t.owner && (runWorkers == null || member.id in runWorkers) }
+        MemberPickDialog(assignable, onDismiss = { reassign = false }) { m ->
             reassign = false
             TaskEngine.reassign(t.id, m.id)
         }
