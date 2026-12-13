@@ -567,13 +567,12 @@ object TeamCore {
             }
             val readOnlyMember = member.copy(
                 agent = agent.name,
-                talk = ModelChoice(model.ifBlank { member.talk.model }, effort),
-                work = ModelChoice(model.ifBlank { member.workChoice.model }, effort),
+                talk = ModelChoice(model, effort),
+                work = ModelChoice(model, effort),
                 backupModels = emptyList(),
                 access = Access.READ
             )
-            val safeModel = model.ifBlank { if (inferredRole == "review") member.workChoice.model else member.talk.model }
-            val health = MemberHealth.Status(ok = true, model = safeModel, effort = effort)
+            val health = MemberHealth.Status(ok = true, model = model, effort = effort)
             val base = if (inferredRole == "review") {
                 reviewSetupFor(readOnlyMember, session.id, health)
             } else {
