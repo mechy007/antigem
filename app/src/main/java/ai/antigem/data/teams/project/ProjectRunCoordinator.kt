@@ -29,6 +29,9 @@ object ProjectRunCoordinator {
     private val progressLocks = ConcurrentHashMap<String, Any>()
     private val planJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    /** True while a run operation is owned by the coordinator, independent of card composition. */
+    fun isRunning(runId: String): Boolean = locks[runId]?.isLocked == true
+
     suspend fun generatePlan(runId: String): Result<ProjectRun> {
         var planningAttemptStarted = false
         return try {
