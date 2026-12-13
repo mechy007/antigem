@@ -533,7 +533,7 @@ object TaskEngine {
     }
 
     fun retry(taskId: String): Boolean {
-        val t = c.db.task(taskId) ?: return
+        val t = c.db.task(taskId) ?: return false
         if (t.status != TaskStatus.FAILED && t.status != TaskStatus.CANCELLED) return false
         val run = t.projectRunId?.let { c.db.projectRun(it) }
         if (t.projectRunId != null && (run?.planAcceptedAt == null ||
@@ -555,49 +555,56 @@ object TaskEngine {
         assignmentSource == "manual_pending_user" && actor == "user" && currentOwnerId == requestedOwnerId
 
     fun reassign(taskId: String, to: String, actor: String): Result<Unit> = runCatching {
-        val t = c.db.task(taskId) ?: error("No task")
-        val m = c.member(to.removePrefix("@")) ?: error("No member " + to)
-        if (t.settled) error("The task is already " + t.status)
-        val run = t.projectRunId?.let { c.db.projectRun(it) }
-        if (t.projectRunId != null) {
-            if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
-            if (run.planAcceptedAt == null || run.status !in setOf(
-                    ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER,
-                    ProjectRunStatus.REVIEW
-                )) error("This project run is not accepting assignment changes in its current state.")
-            if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
-            val confirmsPlaceholder = isManualPlaceholderConfirmation(
-                t.assignmentMode, t.assignmentSource, actor, t.owner, m.id
-            )
-            if (m.id == t.owner && !confirmsPlaceholder) error("The task is already assigned to this worker.")
-            if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
-                error("The new owner must be one of this project's configured Working Models.")
+        // Read, validate and write under one SQLite transaction. Otherwise an owner turn can
+        // update the same task between our read and write, losing attempts or reverting status.
+        val change = c.db.transaction {
+            val t = c.db.task(taskId) ?: error("No task")
+            val m = c.member(to.removePrefix("@")) ?: error("No member " + to)
+            if (t.settled) error("The task is already " + t.status)
+            val run = t.projectRunId?.let { c.db.projectRun(it) }
+            if (t.projectRunId != null) {
+                if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
+                if (run.planAcceptedAt == null || run.status !in setOf(
+                        ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER,
+                        ProjectRunStatus.REVIEW
+                    )) error("This project run is not accepting assignment changes in its current state.")
+                if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
+                val confirmsPlaceholder = isManualPlaceholderConfirmation(
+                    t.assignmentMode, t.assignmentSource, actor, t.owner, m.id
+                )
+                if (m.id == t.owner && !confirmsPlaceholder) error("The task is already assigned to this worker.")
+                if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
+                    error("The new owner must be one of this project's configured Working Models.")
+                }
+                if (t.reviewer == m.id) error("The task owner and required independent reviewer must be different workers.")
             }
-            if (t.reviewer == m.id) error("The task owner and required independent reviewer must be different workers.")
+            val updated = t.copy(
+                owner = m.id,
+                sessionId = null,
+                status = TaskStatus.TODO,
+                note = "given to " + m.name,
+                assignmentMode = if (run != null) AssignmentMode.HYBRID else t.assignmentMode,
+                assignmentLocked = if (run != null) true else t.assignmentLocked,
+                fallbackAllowed = if (run != null) false else t.fallbackAllowed,
+                assignmentSource = if (run != null) "user_locked" else t.assignmentSource,
+                assignmentReason = if (run != null) "The user explicitly changed the task owner." else t.assignmentReason,
+                assignmentUpdatedAt = if (t.assignmentMode != null || run != null) now() else null
+            ).copy(updatedAt = now())
+            c.db.putTask(updated)
+            if (run != null) {
+                c.db.addActivity(
+                    "assignment",
+                    "Project task #" + t.num + " explicitly locked to " + m.name + " by the user.",
+                    memberId = m.id,
+                    taskId = t.id
+                )
+            }
+            Triple(t.owner, updated, run != null)
         }
-        Scheduler.stopTask(t.owner, t.id)
-        val projectAssignment = run != null
-        update(t.copy(
-            owner = m.id,
-            sessionId = null,
-            status = TaskStatus.TODO,
-            note = "given to " + m.name,
-            assignmentMode = if (projectAssignment) AssignmentMode.HYBRID else t.assignmentMode,
-            assignmentLocked = if (projectAssignment) true else t.assignmentLocked,
-            fallbackAllowed = if (projectAssignment) false else t.fallbackAllowed,
-            assignmentSource = if (projectAssignment) "user_locked" else t.assignmentSource,
-            assignmentReason = if (projectAssignment) "The user explicitly changed the task owner." else t.assignmentReason,
-            assignmentUpdatedAt = now()
-        ))
-        if (projectAssignment) {
-            c.db.addActivity(
-                "assignment",
-                "Project task #" + t.num + " explicitly locked to " + m.name + " by the user.",
-                memberId = m.id,
-                taskId = t.id
-            )
-        }
-        dispatchIfReady(c.db.task(t.id)!!)
+        Scheduler.stopTask(change.first, taskId)
+        refreshCards(change.second)
+        change.second.projectRunId?.let { ai.antigem.data.teams.project.ProjectRunCoordinator.refreshProgress(it) }
+        dispatchIfReady(change.second)
     }
 
     /**
