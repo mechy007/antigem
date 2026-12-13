@@ -18,10 +18,10 @@ on:
 permissions:
   contents: read
 
-# Versioned group avoids any stale pending entry left by the previous group.
+# Keep one active/pending Rust validation per PR/ref; newer commits supersede older runs.
 concurrency:
-  group: antigem-next-rust-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
-  cancel-in-progress: false
+  group: antigem-next-rust-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust-core:
