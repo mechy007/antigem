@@ -138,12 +138,14 @@ object Scheduler {
             val m = c.member(memberId)
             if (m == null) { c.db.markDelivered(letters.map { it.id }); continue }
             if (c.isPaused(m)) continue
-            if (!MemberHealth.check(c.vm, m).ok) continue
             val lock = c.memberLocks.getOrPut(m.id) { Mutex() }
             if (lock.isLocked) continue // busy in a DM: answers when free
             val first = letters.minWith(compareBy({ it.priority }, { it.createdAt }))
             val place = placeOf(first)
             val batch = letters.filter { placeOf(it) == place }
+            val projectRunId = batch.firstOrNull()?.taskId?.let { c.db.task(it)?.projectRunId }
+            // Project TaskTurns validates the immutable captured provider/model snapshot itself.
+            if (projectRunId == null && !MemberHealth.check(c.vm, m).ok) continue
             if (low && !userWork(batch)) continue
             // the daily budget: work the user didn't directly ask for waits (docs/teams/09-safety.md § Budgets)
             if (!userWork(batch) && ai.antigem.data.teams.safety.Budget.exhausted()) {
@@ -167,6 +169,12 @@ object Scheduler {
                     Log.w(TAG, "turn of ${m.name}: ${t.message}")
                 } finally {
                     c.db.markDelivered(batch.map { it.id })
+                    // Retries requested inside this turn were deduplicated against the still-pending
+                    // start letter. Acknowledge the consumed batch first, then enqueue the retry.
+                    batch.mapNotNull { it.taskId }.distinct().forEach { taskId ->
+                        c.db.task(taskId)?.takeIf { it.status == ai.antigem.data.teams.TaskStatus.TODO }
+                            ?.let { ai.antigem.data.teams.tasks.TaskEngine.dispatchIfReady(it) }
+                    }
                     running.remove(m.id)
                     runningChat.remove(m.id)
                     kick()
