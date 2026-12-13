@@ -291,7 +291,7 @@ object WorkspaceCollaboration {
         status = "queued"
     )
 
-    private fun updateResult(
+    private suspend fun updateResult(
         memberId: String,
         field: String,
         status: String,
@@ -307,6 +307,7 @@ object WorkspaceCollaboration {
                 else -> current
             }
         }
+        persistSnapshot()
     }
 
     private suspend fun invoke(member: Member, prompt: String, newTopic: Boolean): AgentResult {
