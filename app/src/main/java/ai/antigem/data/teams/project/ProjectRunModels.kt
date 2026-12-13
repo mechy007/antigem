@@ -156,6 +156,18 @@ object ProjectRunPolicy {
         return null
     }
 
+    /** A run's boss, roster and provider/model snapshots cannot be silently edited in place. */
+    fun validateUpdate(existing: ProjectRun, updated: ProjectRun): String? {
+        validateRun(updated)?.let { return it }
+        if (existing.id != updated.id) return "A project run cannot change its stable ID."
+        if (existing.planningModel != updated.planningModel) return "The Planning Model snapshot is immutable; create a new run to change it."
+        if (existing.workers != updated.workers) return "The Working Model roster is immutable; create a new run to change it."
+        if (existing.workspaceRef != updated.workspaceRef) return "A project run cannot silently change its workspace."
+        if (existing.createdAt != updated.createdAt) return "A project run cannot change its creation timestamp."
+        if (updated.updatedAt < existing.updatedAt) return "A stale project-run snapshot cannot overwrite newer state."
+        return null
+    }
+
     fun validateCategories(
         primaryCategory: String?,
         secondaryCategories: List<String>,
@@ -188,6 +200,12 @@ object ProjectRunPolicy {
         candidates: List<WorkerCandidate>
     ): AssignmentDecision {
         validateRun(run)?.let { return AssignmentDecision.Invalid(it) }
+        if (run.status !in ProjectRunStatus.ACTIVE) {
+            return AssignmentDecision.Blocked("run_not_active", "This project run is not accepting new task assignments.")
+        }
+        if (candidates.map { it.memberId }.distinct().size != candidates.size) {
+            return AssignmentDecision.Invalid("The worker candidate snapshot contains duplicate member IDs.")
+        }
         validateCategories(request.primaryCategory, request.secondaryCategories, request.customCategoryName)
             ?.let { return AssignmentDecision.Invalid(it) }
 
