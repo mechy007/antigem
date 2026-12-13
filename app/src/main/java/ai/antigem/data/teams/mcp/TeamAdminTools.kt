@@ -155,7 +155,7 @@ object TeamAdminTools {
                     "answer" -> e.answer(t, a.optString("text"), "user")
                     "cancel" -> e.cancel(t.id)
                     "retry" -> e.retry(t.id)
-                    "reassign" -> e.reassign(t.id, a.optString("text")).onFailure { return TeamTools.refuse(it.message ?: "failed") }
+                    "reassign" -> e.reassign(t.id, a.optString("text"), "user").onFailure { return TeamTools.refuse(it.message ?: "failed") }
                     else -> return TeamTools.refuse("action: answer, cancel, retry, reassign")
                 }
                 TeamTools.text("OK")
