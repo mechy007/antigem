@@ -182,6 +182,13 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         }
     }
 
+    /** Start any provider-enforced, read-only project session (Planning Model or peer reviewer). */
+    suspend fun startReadOnly(agent: AgentKind, setup: Setup): EngineSession = startPlanning(agent, setup)
+
+    /** Reattach any provider-enforced, read-only project session. */
+    suspend fun attachReadOnly(agent: AgentKind, nativeId: String, setup: Setup): EngineSession =
+        attachPlanning(agent, nativeId, setup)
+
     /** Reattaches a persisted Planning Model chat while reapplying its read-only policy before any new turn. */
     suspend fun attachPlanning(agent: AgentKind, nativeId: String, setup: Setup): EngineSession {
         ai.antigem.data.teams.project.PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
@@ -260,8 +267,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         key = setup.key + ":planning-read-only",
         token = "",
         access = Access.READ,
-        persona = setup.persona + "\n\n## Planning Model operating charter\nYou are the single Planning Model boss. Analyze and decompose the objective; propose bounded tasks, dependencies, worker capability needs, risks, and acceptance criteria. You may inspect files and search, but must not execute or dispatch work. AntiGem's project coordinator owns assignment and dispatch. Do not claim tasks are complete without coordinator-supplied execution evidence.",
-        title = "Planning only · " + setup.title
+        title = "Read-only · " + setup.title
     )
 
     /** Removes the isolated OpenCode agent when its project run is explicitly deleted. */
