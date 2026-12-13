@@ -273,7 +273,12 @@ object TaskEngine {
     fun dispatchIfReady(t0: TeamTask) {
         val t = c.db.task(t0.id) ?: return
         if (t.status != TaskStatus.TODO) return
-        if (t.projectRunId != null && c.db.projectRun(t.projectRunId)?.planAcceptedAt == null) return
+        if (t.projectRunId != null) {
+            val run = c.db.projectRun(t.projectRunId) ?: return
+            if (run.planAcceptedAt == null || run.status !in setOf(
+                    ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER, ProjectRunStatus.REVIEW
+                )) return
+        }
         val needs = t.needs.mapNotNull { c.db.task(it) }
         if (needs.any { !it.settled }) return
         if (needs.any { it.status != TaskStatus.DONE }) {
@@ -489,7 +494,7 @@ object TaskEngine {
         if (t.status != TaskStatus.FAILED && t.status != TaskStatus.CANCELLED) return
         val run = t.projectRunId?.let { c.db.projectRun(it) }
         if (t.projectRunId != null && (run?.planAcceptedAt == null ||
-                run.status !in setOf(ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER, ProjectRunStatus.BLOCKED, ProjectRunStatus.REVIEW))) {
+                run.status !in setOf(ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER, ProjectRunStatus.REVIEW))) {
             c.db.addActivity("task", "Retry blocked for project task #${t.num}: start a new project run because its approved run is terminal or no longer accepting work.", taskId = t.id)
             c.bump()
             return
@@ -508,7 +513,7 @@ object TaskEngine {
             if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
             if (run.planAcceptedAt == null || run.status !in setOf(
                     ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER,
-                    ProjectRunStatus.BLOCKED, ProjectRunStatus.REVIEW
+                    ProjectRunStatus.REVIEW
                 )) error("This project run is not accepting assignment changes in its current state.")
             if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
             if (m.id == t.owner) error("The task is already assigned to this worker.")
