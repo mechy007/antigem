@@ -8,6 +8,7 @@ import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.TeamTask
 import ai.antigem.data.teams.project.AssignmentMode
 import ai.antigem.data.teams.project.ProjectRunPolicy
+import ai.antigem.data.teams.project.ProjectRunStatus
 import ai.antigem.data.teams.mail.Scheduler
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -90,6 +91,7 @@ object TaskEngine {
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
+            if (run.status !in ProjectRunStatus.ACTIVE) error("This project run is no longer accepting tasks.")
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
             if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
         }
@@ -111,6 +113,16 @@ object TaskEngine {
         if (n.fallbackAllowed && effectiveAssignmentMode == AssignmentMode.AUTOMATIC) {
             error("Fallback permission is only valid for Manual or Hybrid assignments.")
         }
+        if (effectiveProjectRunId != null && effectiveAssignmentMode == AssignmentMode.MANUAL && n.requester != "user") {
+            error("Manual-mode project tasks require an explicit user-selected worker.")
+        }
+        val effectiveAssignmentSource = n.assignmentSource ?: when {
+            effectiveAssignmentMode == AssignmentMode.MANUAL -> "manual"
+            effectiveAssignmentMode == AssignmentMode.HYBRID && n.assignmentLocked -> "hybrid_locked"
+            effectiveAssignmentMode == AssignmentMode.HYBRID -> "automatic"
+            effectiveAssignmentMode == AssignmentMode.AUTOMATIC -> "automatic"
+            else -> null
+        }
         val root = parent?.rootId
         val inRoot = root?.let { r -> c.db.tasks("rootId = ?", arrayOf(r)).size } ?: 0
         guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
@@ -130,7 +142,7 @@ object TaskEngine {
             projectRunId = effectiveProjectRunId, primaryCategory = effectivePrimaryCategory,
             secondaryCategories = effectiveSecondaryCategories, customCategoryName = effectiveCustomCategoryName,
             assignmentMode = effectiveAssignmentMode, assignmentLocked = n.assignmentLocked,
-            fallbackAllowed = n.fallbackAllowed, assignmentSource = n.assignmentSource,
+            fallbackAllowed = n.fallbackAllowed, assignmentSource = effectiveAssignmentSource,
             assignmentReason = n.assignmentReason,
             assignmentUpdatedAt = if (effectiveAssignmentMode != null) now() else null
         )
@@ -365,12 +377,40 @@ object TaskEngine {
         dispatchIfReady(c.db.task(t.id)!!)
     }
 
-    fun reassign(taskId: String, to: String): Result<Unit> = runCatching {
+    fun reassign(taskId: String, to: String, actor: String = "user"): Result<Unit> = runCatching {
         val t = c.db.task(taskId) ?: error("No task")
-        val m = c.member(to.removePrefix("@")) ?: error("No member $to")
-        if (t.settled) error("The task is already ${t.status}")
+        val m = c.member(to.removePrefix("@")) ?: error("No member " + to)
+        if (t.settled) error("The task is already " + t.status)
+        val run = t.projectRunId?.let { c.db.projectRun(it) }
+        if (t.projectRunId != null) {
+            if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
+            if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
+            if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
+                error("The new owner must be one of this project's configured Working Models.")
+            }
+        }
         Scheduler.stopTask(t.owner, t.id)
-        update(t.copy(owner = m.id, sessionId = null, status = TaskStatus.TODO, note = "given to ${m.name}"))
+        val projectAssignment = run != null
+        update(t.copy(
+            owner = m.id,
+            sessionId = null,
+            status = TaskStatus.TODO,
+            note = "given to " + m.name,
+            assignmentMode = if (projectAssignment) AssignmentMode.HYBRID else t.assignmentMode,
+            assignmentLocked = if (projectAssignment) true else t.assignmentLocked,
+            fallbackAllowed = if (projectAssignment) false else t.fallbackAllowed,
+            assignmentSource = if (projectAssignment) "user_locked" else t.assignmentSource,
+            assignmentReason = if (projectAssignment) "The user explicitly changed the task owner." else t.assignmentReason,
+            assignmentUpdatedAt = if (projectAssignment) now() else t.assignmentUpdatedAt
+        ))
+        if (projectAssignment) {
+            c.db.addActivity(
+                "assignment",
+                "Project task #" + t.num + " explicitly locked to " + m.name + " by the user.",
+                memberId = m.id,
+                taskId = t.id
+            )
+        }
         dispatchIfReady(c.db.task(t.id)!!)
     }
 
