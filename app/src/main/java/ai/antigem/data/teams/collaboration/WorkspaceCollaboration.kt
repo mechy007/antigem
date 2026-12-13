@@ -17,6 +17,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -53,6 +54,7 @@ object WorkspaceCollaboration {
         val text: String = "",
         val error: String? = null,
         val nativeConversationId: String? = null,
+        val teamSessionId: String? = null,
         val durationMs: Long? = null
     )
 
@@ -86,6 +88,7 @@ object WorkspaceCollaboration {
     private var baseFile: File? = null
     private var persistenceLoaded = false
     private var persistenceBlocked = false
+    private var persistenceWarning: String? = null
 
     @Serializable
     private data class DiskSnapshot(val schemaVersion: Int, val snapshot: Snapshot)
@@ -121,9 +124,8 @@ object WorkspaceCollaboration {
                     }
                 } catch (error: Exception) {
                     persistenceBlocked = true
-                    _state.value = _state.value.copy(
-                        persistenceWarning = L.workspace.main.collaborationRestoreFailed
-                    )
+                    persistenceWarning = L.workspace.main.collaborationRestoreFailed
+                    _state.value = _state.value.copy(persistenceWarning = persistenceWarning)
                     Log.w(TAG, "Could not restore collaboration snapshot; preserving the file", error)
                 }
             }
@@ -143,9 +145,8 @@ object WorkspaceCollaboration {
                 target.startWrite()
             } catch (error: Exception) {
                 persistenceBlocked = true
-                _state.value = _state.value.copy(
-                    persistenceWarning = L.workspace.main.collaborationSaveFailed(error.message ?: L.workspace.main.storageError)
-                )
+                persistenceWarning = L.workspace.main.collaborationSaveFailed(error.message ?: L.workspace.main.storageError)
+                _state.value = _state.value.copy(persistenceWarning = persistenceWarning)
                 Log.w(TAG, "Could not start collaboration snapshot write", error)
                 return@withLock
             }
@@ -153,9 +154,12 @@ object WorkspaceCollaboration {
                 stream.write(bytes)
                 stream.fd.sync()
                 target.finishWrite(stream)
-                if (!file.readBytes().contentEquals(bytes)) {
-                    throw IOException("The collaboration snapshot was not committed.")
+                val recovered = target.openRead().use { it.readBytes() }
+                if (!recovered.contentEquals(bytes)) {
+                    throw IOException("The collaboration snapshot was not committed; AtomicFile recovery would restore an older snapshot.")
                 }
+                persistenceWarning = null
+                _state.value = _state.value.copy(persistenceWarning = null)
             } catch (error: Exception) {
                 runCatching { target.failWrite(stream) }
                 persistenceBlocked = true
@@ -174,6 +178,7 @@ object WorkspaceCollaboration {
      * their configured permissions. The workflow never enables global tools and does not run implementation.
      */
     suspend fun run(objective: String, memberIds: List<String>): Snapshot = mutex.withLock {
+        try {
         check(TeamCore.attached) { "AntiGem Teams is not ready yet." }
         val brief = objective.trim()
         require(brief.isNotBlank()) { "Enter a project objective first." }
@@ -198,7 +203,8 @@ object WorkspaceCollaboration {
             phase = "independent_analysis",
             participantIds = distinctIds,
             analyses = selected.map { queuedResult(it) },
-            startedAt = System.currentTimeMillis()
+            startedAt = System.currentTimeMillis(),
+            persistenceWarning = persistenceWarning
         )
         persistSnapshot()
 
@@ -247,7 +253,8 @@ object WorkspaceCollaboration {
         _state.value = _state.value.copy(phase = "arbitration")
         persistSnapshot()
         val decisionPrompt = arbitrationPrompt(brief, successfulAnalyses, successfulReviews)
-        val decision = invoke(lead, decisionPrompt, newTopic = false)
+        val leadAnalysis = successfulAnalyses.first { it.memberId == lead.id }
+        val decision = invoke(lead, decisionPrompt, newTopic = false, topicId = leadAnalysis.teamSessionId)
         _state.value = _state.value.copy(
             decision = decision,
             phase = if (decision.status == "done" && decision.text.isNotBlank()) "completed" else "failed",
@@ -256,6 +263,20 @@ object WorkspaceCollaboration {
         )
         persistSnapshot()
         _state.value
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                if (_state.value.isRunning) {
+                    _state.value = _state.value.copy(
+                        phase = "failed",
+                        error = "Collaboration was interrupted before it finished. Completed provider conversations are retained; start a new review to continue.",
+                        completedAt = System.currentTimeMillis(),
+                        persistenceWarning = persistenceWarning
+                    )
+                    persistSnapshot()
+                }
+            }
+            throw cancelled
+        }
     }
 
     private suspend fun asyncResult(
@@ -268,19 +289,19 @@ object WorkspaceCollaboration {
         val otherAnalyses = analyses.filterNot { it.memberId == reviewer.memberId }
         val prompt = buildString {
             appendLine("PEER REVIEW ONLY — do not implement or change files.")
-            appendLine("Objective: $objective")
+            appendLine("Objective: ${objective.take(4_000)}")
             appendLine()
             appendLine("Review the following independent proposals. Identify incorrect assumptions, missing requirements, unsupported claims, security/safety risks, and the smallest set of tests or evidence needed.")
             appendLine("Do not merely agree. Distinguish verified facts from assumptions. Give concrete corrections and explain any unresolved disagreement.")
             otherAnalyses.forEach { analysis ->
                 appendLine()
                 appendLine("Proposal from ${analysis.memberName} (${analysis.provider}/${analysis.model}):")
-                appendLine(analysis.text.take(MAX_ANALYSIS_CHARS))
+                appendLine(analysis.text.take(2_500))
             }
             appendLine()
             appendLine("Return: critical findings, evidence/verification gaps, recommended corrections, and a one-line verdict.")
-        }.take(20_000)
-        return invoke(member, prompt, newTopic = false).copy(memberName = reviewer.memberName)
+        }
+        return invoke(member, prompt, newTopic = false, topicId = reviewer.teamSessionId).copy(memberName = reviewer.memberName)
     }
 
     private fun queuedResult(member: Member) = AgentResult(
@@ -310,14 +331,16 @@ object WorkspaceCollaboration {
         persistSnapshot()
     }
 
-    private suspend fun invoke(member: Member, prompt: String, newTopic: Boolean): AgentResult {
+    private suspend fun invoke(member: Member, prompt: String, newTopic: Boolean, topicId: String? = null): AgentResult {
         return try {
             val reply = TeamTurns.dm(
                 m0 = member,
                 text = prompt,
                 newTopic = newTopic,
                 allowGlobal = false,
-                listed = false
+                listed = false,
+                topicId = topicId,
+                reviewOnly = true
             )
             AgentResult(
                 memberId = member.id,
@@ -328,6 +351,7 @@ object WorkspaceCollaboration {
                 text = reply.text.take(MAX_ANALYSIS_CHARS),
                 error = reply.error,
                 nativeConversationId = reply.nativeId,
+                teamSessionId = reply.sessionId,
                 durationMs = reply.ms
             )
         } catch (cancelled: CancellationException) {
@@ -383,18 +407,18 @@ object WorkspaceCollaboration {
         appendLine("ARBITRATION — synthesize the collected analyses and peer reviews into one evidence-aware plan.")
         appendLine("Do not invent consensus. State unresolved dissent and missing evidence.")
         appendLine()
-        appendLine("Objective: $objective")
+        appendLine("Objective: ${objective.take(4_000)}")
         analyses.forEach { result ->
             appendLine()
             appendLine("Independent analysis — ${result.memberName} (${result.provider}/${result.model}):")
-            appendLine(result.text.take(MAX_ANALYSIS_CHARS))
+            appendLine(result.text.take(2_500))
         }
         reviews.forEach { result ->
             appendLine()
             appendLine("Peer review — ${result.memberName}:")
-            appendLine(result.text.take(MAX_REVIEW_CHARS))
+            appendLine(result.text.take(1_500))
         }
         appendLine()
         appendLine("Return a unified recommendation, why it wins, the strongest objections, evidence gaps, dependencies, and a staged implementation/verification checklist. Clearly mark what remains unverified.")
-    }.take(32_000)
+    }
 }
