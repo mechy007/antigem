@@ -285,7 +285,7 @@ object WorkspaceCollaboration {
                 memberId = member.id,
                 memberName = member.name,
                 provider = member.agentKind.name,
-                model = member.workChoice.model.ifBlank { member.talk.model },
+                model = member.talk.model.ifBlank { member.agent },
                 status = reply.status,
                 text = reply.text.take(MAX_ANALYSIS_CHARS),
                 error = reply.error,
