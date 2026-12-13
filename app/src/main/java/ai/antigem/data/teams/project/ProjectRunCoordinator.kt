@@ -339,6 +339,175 @@ object ProjectRunCoordinator {
         }
     }
 
+    /**
+     * The boss performs a read-only final acceptance pass after every worker-owned task and
+     * peer review has settled. Only a validated PASS can move a run to COMPLETED.
+     */
+    suspend fun finalAcceptance(runId: String): Result<ProjectRun> {
+        return try {
+            Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
+                check(TeamCore.attached) { "Teams storage is not ready yet." }
+                var run = TeamCore.db.projectRun(runId) ?: error("Project run not found.")
+                check(run.planAcceptedAt != null && run.plan != null) { "Approve a plan before final acceptance." }
+                check(run.status in setOf(ProjectRunStatus.VERIFYING, ProjectRunStatus.WAITING_FOR_USER)) {
+                    "The project is not ready for final acceptance."
+                }
+                val maxTasks = ProjectPlanPolicy.MAX_TASKS * TaskEngine.MAX_TASKS_PER_ROOT + 1
+                val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = maxTasks)
+                check(tasks.isNotEmpty() && tasks.all { it.status == TaskStatus.DONE }) {
+                    "Every planned task, child task and required peer review must be DONE before final acceptance."
+                }
+
+                val snapshot = run.planningModel
+                val agent = runCatching { AgentKind.valueOf(snapshot.agentId) }.getOrNull()
+                    ?: error("The captured Planning Model provider is not supported.")
+                PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
+                val currentBoss = TeamCore.member(snapshot.memberId)
+                    ?: error("The Planning Model member is no longer available.")
+                val boss = currentBoss.copy(
+                    agent = agent.name,
+                    talk = ModelChoice(snapshot.modelId, snapshot.effort),
+                    backupModels = emptyList(),
+                    access = Access.READ
+                )
+                val health = TeamTurns.healthy(boss)
+                check(health.ok) { "Planning Model unavailable for final acceptance: ${health.reason}" }
+                check(health.model.isBlank() || health.model == snapshot.modelId) {
+                    "The captured Planning Model '${snapshot.modelId}' is unavailable; the provider offered '${health.model}'. No substitution was made."
+                }
+                check(health.effort == snapshot.effort) {
+                    "The captured Planning Model thinking level '${snapshot.effort}' is unavailable. No substitution was made."
+                }
+
+                val sessionId = run.planningSessionId ?: error("The project has no persisted Planning Model session.")
+                val workspaceFolder = run.workspaceRef?.removePrefix("file://")?.takeIf { it.startsWith("/") }
+                val setup = TeamCore.planningSetupFor(boss, sessionId, health).let { base ->
+                    if (workspaceFolder != null) base.copy(folder = workspaceFolder) else base
+                }
+                val savedRow = TeamCore.db.session(sessionId) ?: error("The Planning Model session record is missing.")
+                check(savedRow.place == Place.HELPER && savedRow.memberId == boss.id && savedRow.agent == agent) {
+                    "The saved Planning Model session metadata does not match this project run."
+                }
+                val session = TeamCore.live[sessionId]
+                    ?: TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup).also { TeamCore.live[sessionId] = it }
+
+                run = run.copy(status = ProjectRunStatus.VERIFYING, planningError = null, updatedAt = now())
+                TeamCore.db.putProjectRun(run)
+                TeamCore.bump()
+
+                TeamCore.turnState[sessionId] = 0L
+                TeamCore.setWorking(boss.id, "final acceptance · ${run.objective.take(44)}")
+                val outcome = try {
+                    TurnRunner.run(session, acceptancePrompt(run, tasks))
+                } finally {
+                    TeamCore.turnState[sessionId] = now()
+                    TeamCore.setWorking(boss.id, null)
+                }
+                TeamCore.db.putSession(savedRow.copy(lastTurnAt = outcome.endedAt, setupHash = setup.key))
+                TeamCore.countTurn(
+                    memberId = boss.id,
+                    userWork = true,
+                    usage = outcome.usage,
+                    providerId = agent.name
+                )
+                TeamCore.db.addLife(
+                    boss.id,
+                    "project final acceptance",
+                    "Final acceptance turn ${outcome.status}: ${outcome.error.orEmpty().take(160)}",
+                    sessionId = sessionId,
+                    at = outcome.endedAt
+                )
+                check(outcome.status == "done" && outcome.text.isNotBlank()) {
+                    outcome.error ?: "The Planning Model did not return a final acceptance decision."
+                }
+                check(outcome.text.length <= 32_000) { "The final acceptance response exceeded the 32,000-character limit." }
+                val json = extractJsonObject(outcome.text)
+                    ?: error("The Planning Model did not return a JSON acceptance decision.")
+                val decision = planJson.decodeFromString<ProjectAcceptance>(json)
+                check(decision.version == 1 && decision.summary.isNotBlank() && decision.summary.length <= 4_000) {
+                    "The final acceptance decision has an invalid version or summary."
+                }
+                check(decision.issues.size <= 30 && decision.issues.all { it.isNotBlank() && it.length <= 1_000 }) {
+                    "The final acceptance decision contains invalid issues."
+                }
+                val updated = when (decision.verdict.uppercase()) {
+                    "PASS" -> {
+                        check(decision.issues.isEmpty()) { "A PASS decision cannot also contain unresolved issues." }
+                        run.copy(
+                            status = ProjectRunStatus.COMPLETED,
+                            completedAt = now(),
+                            planningError = "Final acceptance: ${decision.summary}",
+                            updatedAt = now()
+                        )
+                    }
+                    "ISSUES" -> {
+                        check(decision.issues.isNotEmpty()) { "An ISSUES decision must list at least one actionable issue." }
+                        run.copy(
+                            status = ProjectRunStatus.WAITING_FOR_USER,
+                            completedAt = null,
+                            planningError = (decision.summary + "\\n" + decision.issues.joinToString("\\n") { "• $it" }).take(2_000),
+                            updatedAt = now()
+                        )
+                    }
+                    else -> error("The final acceptance verdict must be PASS or ISSUES.")
+                }
+                TeamCore.db.putProjectRun(updated)
+                TeamCore.db.addActivity(
+                    "project_final_acceptance",
+                    "Planning Model final acceptance: ${decision.verdict.uppercase()} — ${decision.summary.take(240)}",
+                    memberId = boss.id
+                )
+                TeamCore.bump()
+                updated
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val run = TeamCore.db.projectRun(runId)
+            if (run != null && run.planAcceptedAt != null && run.status != ProjectRunStatus.COMPLETED) {
+                val updated = run.copy(
+                    status = ProjectRunStatus.VERIFYING,
+                    planningError = failure.message?.take(2_000) ?: "Final acceptance could not be completed.",
+                    updatedAt = now()
+                )
+                runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
+            }
+            Result.failure(failure)
+        }
+    }
+
+    private fun acceptancePrompt(run: ProjectRun, tasks: List<ai.antigem.data.teams.TeamTask>): String = buildString {
+        appendLine("Perform final acceptance for this completed project as the read-only Planning Model boss.")
+        appendLine("You must inspect the project workspace using read-only file/search tools only. Do not edit, write, run commands, dispatch tasks or claim a test ran unless app-supplied evidence records it.")
+        appendLine("The user approved this plan; workers have finished. Independently compare the delivered workspace and app-recorded task evidence against each task's doneWhen and the user's acceptance criteria.")
+        appendLine()
+        appendLine("OBJECTIVE")
+        appendLine(run.objective)
+        appendLine()
+        appendLine("USER ACCEPTANCE CRITERIA")
+        run.acceptanceCriteria.forEach { appendLine("- $it") }
+        appendLine()
+        appendLine("APPROVED PLAN")
+        run.plan?.tasks?.forEach { task ->
+            appendLine("- ${task.id}: ${task.title}")
+            appendLine("  Done when: ${task.doneWhen}")
+            appendLine("  Dependencies: ${task.dependencies.joinToString().ifBlank { "none" }}")
+        }
+        appendLine()
+        appendLine("APP-RECORDED TASK RESULTS AND EVIDENCE")
+        tasks.forEach { task ->
+            appendLine("- #${task.num} ${task.title} — status=${task.status}; owner=${TaskEngine.nameOf(task.owner)}")
+            appendLine("  Brief: ${task.brief.take(2_000)}")
+            appendLine("  Done when: ${task.doneWhen.orEmpty()}")
+            appendLine("  Evidence observed by AntiGem: ${task.evidence.ifBlank { "none" }}")
+            appendLine("  Worker report (unverified until checked against workspace): ${task.result.take(1_200)}")
+        }
+        appendLine()
+        appendLine("Return one JSON object and no Markdown fences:")
+        appendLine("""{"version":1,"verdict":"PASS or ISSUES","summary":"...","issues":["..."]}""")
+        appendLine("Use PASS only when every acceptance criterion is supported by the workspace and app evidence. Otherwise use ISSUES and list each specific unmet criterion. Do not dispatch remediation or claim completion yourself.")
+    }
+
     /** Recompute project state from persisted worker tasks; called by TaskEngine on every task transition. */
     fun refreshProgress(runId: String) {
         if (!TeamCore.attached) return
@@ -352,7 +521,7 @@ object ProjectRunCoordinator {
         if (tasks.isEmpty()) return
         val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
         val nextStatus = when {
-            allSettled && tasks.all { it.status == TaskStatus.DONE } -> ProjectRunStatus.COMPLETED
+            allSettled && tasks.all { it.status == TaskStatus.DONE } -> ProjectRunStatus.VERIFYING
             allSettled && tasks.all { it.status == TaskStatus.CANCELLED } -> ProjectRunStatus.CANCELLED
             allSettled -> ProjectRunStatus.FAILED
             tasks.any { it.status == TaskStatus.NEEDS_YOU } -> ProjectRunStatus.WAITING_FOR_USER
