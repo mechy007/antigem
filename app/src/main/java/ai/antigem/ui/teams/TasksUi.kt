@@ -136,6 +136,7 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
     val kids = remember(taskId, version) { TeamCore.db.tasks("parent = ?", arrayOf(taskId)).sortedBy { it.num } }
     var answer by remember(taskId) { mutableStateOf("") }
     var reassign by remember { mutableStateOf(false) }
+    var reassignError by remember(taskId) { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
         TeamsTopBar(title = "#${t.num} ${t.title}", onBack = onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -143,6 +144,7 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
                 color = if (t.status == TaskStatus.NEEDS_YOU || t.status == TaskStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             Text(L.teams.tasksUi.forNameofByNameof2ValueValue2(TaskEngine.nameOf(t.requester), TaskEngine.nameOf(t.owner), (t.reviewer?.let { L.teams.tasksUi.reviewedByNameof(TaskEngine.nameOf(it)) } ?: ""), (t.parent?.let { p -> TeamCore.db.task(p)?.let { L.teams.tasksUi.partOfNum(it.num) } } ?: "")),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            reassignError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             Section(L.teams.tasksUi.brief) { SelectionContainer { Text(t.brief, style = MaterialTheme.typography.bodyMedium) } }
             t.doneWhen?.let { Section(L.teams.tasksUi.doneWhen) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
             if (t.needs.isNotEmpty()) Section(L.teams.tasksUi.startsAfter) {
@@ -194,8 +196,16 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
         }
         val assignable = members.filter { member -> member.id != t.owner && (runWorkers == null || member.id in runWorkers) }
         MemberPickDialog(assignable, onDismiss = { reassign = false }) { m ->
-            reassign = false
-            TaskEngine.reassign(t.id, m.id, actor = "user")
+            TaskEngine.reassign(t.id, m.id, actor = "user").fold(
+                onSuccess = {
+                    reassign = false
+                    reassignError = null
+                },
+                onFailure = { failure ->
+                    reassign = false
+                    reassignError = failure.message ?: "Could not reassign this task."
+                }
+            )
         }
     }
 }
