@@ -41,6 +41,7 @@ import ai.antigem.data.teams.project.ProjectRun
 import ai.antigem.data.teams.project.ProjectRunRepository
 import ai.antigem.data.teams.project.ProjectRunCoordinator
 import ai.antigem.data.teams.project.ProjectRunStatus
+import ai.antigem.data.teams.project.ProjectPlanPolicy
 import ai.antigem.data.teams.project.PlanningProviderPolicy
 import ai.antigem.domain.model.AgentKind
 import androidx.compose.runtime.rememberCoroutineScope
@@ -159,6 +160,9 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    run.finalAcceptanceSummary?.let {
+                        Text("Planning Model acceptance · $it", style = MaterialTheme.typography.bodySmall)
+                    }
                     if (allProjectTasksDone && run.status != ProjectRunStatus.COMPLETED) {
                         Text(
                             "All worker tasks are DONE. The project is not complete until the Planning Model accepts the result.",
