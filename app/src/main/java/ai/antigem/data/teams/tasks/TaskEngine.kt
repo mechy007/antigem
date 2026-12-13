@@ -102,7 +102,9 @@ object TaskEngine {
             if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
-            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting new tasks in its current state.")
+            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS && !materializingPlanTask) {
+                error("This project run is not accepting new tasks in its current state.")
+            }
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
             if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
         }
