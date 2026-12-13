@@ -245,7 +245,7 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                     }
                     busy = false
                     result.onSuccess { reviewOpen = false }.onFailure {
-                        error = it.message ?: "The plan could not be approved. No worker tasks should have started."
+                        error = it.message ?: "The handoff was interrupted. The saved plan and task IDs are retained; retry will resume the handoff."
                     }
                     TeamCore.bump()
                 }
