@@ -66,11 +66,21 @@ object TaskEngine {
     // ------------------------------------------------------------------ guards (pure, unit-tested)
 
     /** Why a new task for [owner] under [parent] may not be made (null: it may). [ancestors]: tasks above, nearest first. */
-    fun guard(owner: String, requester: String, parent: TeamTask?, ancestors: List<TeamTask>, tasksInRoot: Int): String? {
-        if (owner == requester) return "That's you: do it yourself, or pick a colleague."
+    fun guard(
+        owner: String,
+        requester: String,
+        parent: TeamTask?,
+        ancestors: List<TeamTask>,
+        tasksInRoot: Int,
+        allowManualChildProposal: Boolean = false
+    ): String? {
+        if (owner == requester && !allowManualChildProposal) return "That's you: do it yourself, or pick a colleague."
         val depth = (parent?.depth ?: -1) + 1
         if (depth > MAX_DEPTH) return "Too deep: tasks can only be split $MAX_DEPTH levels down. Do this part yourself."
-        if (ancestors.any { it.owner == owner || it.requester == owner }) return "That colleague is above you in this task's chain: work can't go back up. Do it yourself or ask your requester."
+        if (ancestors.any {
+                (it.owner == owner || it.requester == owner) &&
+                    !(allowManualChildProposal && it.id == parent?.id && it.owner == owner)
+            }) return "That colleague is above you in this task's chain: work can't go back up. Do it yourself or ask your requester."
         if (tasksInRoot >= MAX_TASKS_PER_ROOT) return "This request already has $MAX_TASKS_PER_ROOT tasks: finish with what you have, or tell your requester."
         return null
     }
@@ -217,9 +227,8 @@ object TaskEngine {
         }
         val root = parent?.rootId
         val inRoot = root?.let { r -> c.db.tasks("rootId = ?", arrayOf(r)).size } ?: 0
-        if (!manualChildProposal) {
-            guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
-        }
+        guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot, allowManualChildProposal = manualChildProposal)
+            ?.let { error(it) }
         // the same brief to the same member under one parent: the task that exists (a routine's runs are each their own)
         if (n.routineId == null && n.projectPlanTaskId == null) c.db.tasks("owner = ? AND status != ?", arrayOf(ownerM.id, TaskStatus.CANCELLED)).firstOrNull {
             it.parent == n.parent && it.requester == n.requester && it.projectRunId == effectiveProjectRunId &&
