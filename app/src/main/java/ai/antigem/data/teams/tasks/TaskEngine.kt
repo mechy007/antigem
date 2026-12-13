@@ -262,7 +262,9 @@ object TaskEngine {
     /** The owner's turn ended with [summary] (its own words) and the evidence the app saw. */
     fun ownerFinished(t: TeamTask, summary: String) {
         if (t.settled) return
-        if (t.reviewer != null && c.member(t.reviewer) != null) {
+        if (t.projectRunId != null && t.reviewer != null && c.member(t.reviewer) == null) {
+            escalateForReviewDecision(t, "The required independent project reviewer is no longer available. The task has NOT been marked complete; choose an eligible reviewer or explicitly resolve this review requirement.")
+        } else if (t.reviewer != null && c.member(t.reviewer) != null) {
             update(t.copy(status = TaskStatus.REVIEW, result = summary.take(12_000), note = "review by ${nameOf(t.reviewer)}"))
             c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.reviewer, kind = "review", taskId = t.id, from = "core",
                 text = "Review task #${t.num}.", priority = 3, rootId = t.rootId))
@@ -455,6 +457,13 @@ object TaskEngine {
     fun retry(taskId: String) {
         val t = c.db.task(taskId) ?: return
         if (t.status != TaskStatus.FAILED && t.status != TaskStatus.CANCELLED) return
+        val run = t.projectRunId?.let { c.db.projectRun(it) }
+        if (t.projectRunId != null && (run?.planAcceptedAt == null ||
+                run.status !in setOf(ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER, ProjectRunStatus.BLOCKED, ProjectRunStatus.REVIEW))) {
+            c.db.addActivity("task", "Retry blocked for project task #${t.num}: start a new project run because its approved run is terminal or no longer accepting work.", taskId = t.id)
+            c.bump()
+            return
+        }
         failsInRow[t.rootId] = 0
         update(t.copy(status = TaskStatus.TODO, note = "retry", doneAt = null))
         dispatchIfReady(c.db.task(t.id)!!)
@@ -467,12 +476,16 @@ object TaskEngine {
         val run = t.projectRunId?.let { c.db.projectRun(it) }
         if (t.projectRunId != null) {
             if (run == null) error("The project-run snapshot is unavailable; this task cannot be reassigned safely.")
-            if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting assignment changes in its current state.")
+            if (run.planAcceptedAt == null || run.status !in setOf(
+                    ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER,
+                    ProjectRunStatus.BLOCKED, ProjectRunStatus.REVIEW
+                )) error("This project run is not accepting assignment changes in its current state.")
             if (actor != "user") error("Project-run assignments are controlled by the Planning Model and the user.")
             if (m.id == t.owner) error("The task is already assigned to this worker.")
             if (m.id == run.planningMemberId || m.id !in run.workerMemberIds) {
                 error("The new owner must be one of this project's configured Working Models.")
             }
+            if (t.reviewer == m.id) error("The task owner and required independent reviewer must be different workers.")
         }
         Scheduler.stopTask(t.owner, t.id)
         val projectAssignment = run != null
@@ -504,11 +517,13 @@ object TaskEngine {
      * reports or letters (nobody is woken by it).
      */
     fun dropTreeQuietly(rootId: String, why: String) {
+        val affectedRuns = c.db.tasks("rootId = ?", arrayOf(rootId)).mapNotNull { it.projectRunId }.toSet()
         c.db.tasks("rootId = ?", arrayOf(rootId)).filter { !it.settled }.forEach { t ->
             c.db.putTask(t.copy(status = TaskStatus.CANCELLED, note = why, updatedAt = now()))
             refreshCards(t)
         }
         c.db.pendingLetters().filter { it.rootId == rootId }.let { l -> c.db.markDelivered(l.map { it.id }) }
+        affectedRuns.forEach { ai.antigem.data.teams.project.ProjectRunCoordinator.refreshProgress(it) }
         c.bump()
     }
 
