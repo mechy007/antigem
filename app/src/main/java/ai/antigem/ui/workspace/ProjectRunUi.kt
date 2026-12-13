@@ -44,7 +44,6 @@ import ai.antigem.data.teams.project.ProjectRunStatus
 import ai.antigem.data.teams.project.ProjectPlanPolicy
 import ai.antigem.data.teams.project.PlanningProviderPolicy
 import ai.antigem.domain.model.AgentKind
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,8 +118,8 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
         } else emptyList()
     }
     val allProjectTasksDone = projectTasks.isNotEmpty() && projectTasks.all { it.status == TaskStatus.DONE }
-    val scope = rememberCoroutineScope()
-    var busy by remember(run.id) { mutableStateOf(false) }
+    val scope = TeamCore.scope
+    var busy by remember(run.id) { mutableStateOf(ProjectRunCoordinator.isRunning(run.id)) }
     var reviewOpen by remember(run.id) { mutableStateOf(false) }
     var error by remember(run.id, run.updatedAt) { mutableStateOf<String?>(run.planningError) }
 
@@ -401,7 +400,7 @@ private fun ProjectRunCreateDialog(
     var criteriaText by rememberSaveable { mutableStateOf("Build succeeds\nTests pass\nNo regressions in existing features") }
     var mode by rememberSaveable { mutableStateOf(AssignmentMode.AUTOMATIC) }
     var priority by rememberSaveable { mutableStateOf(AssignmentPriority.BALANCED) }
-    var saving by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val requiredCount = workerCount.toIntOrNull() ?: 2
 
