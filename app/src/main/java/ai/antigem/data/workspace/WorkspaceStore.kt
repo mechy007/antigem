@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileNotFoundException
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -54,15 +54,23 @@ object WorkspaceStore {
     val canvasPositions: StateFlow<Map<String, WorkspaceCanvasPosition>> = _canvasPositions.asStateFlow()
     private val _ready = MutableStateFlow(false)
     private var atomicFile: AtomicFile? = null
-    /** A malformed or future-version file is preserved; writes stay disabled until it can be read safely. */
+    private var workspaceBaseFile: File? = null
+
+    /** A malformed, unreadable, or future-version file is preserved; writes remain disabled. */
     private var loadFailure: Exception? = null
 
     /** Safe to call repeatedly from Activity recreation or Compose. */
     @Synchronized
     fun initialize(context: Context) {
         if (atomicFile != null) return
-        val directory = File(context.applicationContext.filesDir, "workspace").apply { mkdirs() }
-        atomicFile = AtomicFile(File(directory, "default-workspace.json"))
+        val directory = File(context.applicationContext.filesDir, "workspace").apply {
+            if (!exists() && !mkdirs() && !isDirectory) {
+                throw IOException("Could not create the workspace directory.")
+            }
+        }
+        val baseFile = File(directory, "default-workspace.json")
+        workspaceBaseFile = baseFile
+        atomicFile = AtomicFile(baseFile)
         scope.launch { reload() }
     }
 
@@ -70,48 +78,89 @@ object WorkspaceStore {
         _ready.first { it }
     }
 
+    private fun requiredString(item: JSONObject, key: String): String {
+        require(item.has(key) && !item.isNull(key)) { "Workspace field '$key' is missing." }
+        return item.get(key) as? String
+            ?: throw IllegalArgumentException("Workspace field '$key' must be text.")
+    }
+
+    private fun requiredInteger(item: JSONObject, key: String): Long {
+        require(item.has(key) && !item.isNull(key)) { "Workspace field '$key' is missing." }
+        val raw = item.get(key)
+        require(raw is Number) { "Workspace field '$key' must be a number." }
+        val value = raw.toDouble()
+        require(value.isFinite() && value % 1.0 == 0.0 && value >= Long.MIN_VALUE.toDouble() && value <= Long.MAX_VALUE.toDouble()) {
+            "Workspace field '$key' must be an integer."
+        }
+        return value.toLong()
+    }
+
     private suspend fun reload() = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
                 val file = atomicFile ?: return@withLock
-                val root = try {
+                val baseFile = workspaceBaseFile ?: return@withLock
+                // AtomicFile may have a recoverable .bak after an interrupted write.
+                val hasExistingSnapshot = baseFile.exists() || File(baseFile.path + ".bak").exists()
+                val root = if (hasExistingSnapshot) {
                     file.openRead().bufferedReader(StandardCharsets.UTF_8).use { JSONObject(it.readText()) }
-                } catch (_: FileNotFoundException) {
-                    // First launch: no workspace file exists yet.
+                } else {
                     null
-                } catch (error: Exception) {
-                    loadFailure = error
-                    throw error
                 }
                 if (root != null) {
-                    val version = root.optInt("schemaVersion", 0)
+                    val rawVersion = root.opt("schemaVersion")
+                    require(rawVersion is Number) { "Workspace schemaVersion must be an integer." }
+                    val versionValue = rawVersion.toDouble()
+                    require(versionValue.isFinite() && versionValue % 1.0 == 0.0) {
+                        "Workspace schemaVersion must be an integer."
+                    }
+                    val version = versionValue.toInt()
                     require(version in 1..SCHEMA_VERSION) { "Unsupported workspace schema: $version" }
-                    val array = root.optJSONArray("notes") ?: JSONArray()
+
+                    // Required fields must be valid. Missing canvasCards remains valid for v1 snapshots.
+                    val rawNotes = root.opt("notes")
+                    val array = rawNotes as? JSONArray
+                        ?: throw IllegalArgumentException("Workspace notes must be an array.")
+                    val cards = when {
+                        !root.has("canvasCards") -> JSONArray()
+                        root.isNull("canvasCards") -> throw IllegalArgumentException("Workspace canvasCards must be an array.")
+                        root.opt("canvasCards") is JSONArray -> root.getJSONArray("canvasCards")
+                        else -> throw IllegalArgumentException("Workspace canvasCards must be an array.")
+                    }
+
                     val loadedPositions = buildMap {
-                        val cards = root.optJSONArray("canvasCards") ?: JSONArray()
                         for (index in 0 until cards.length()) {
-                            val item = cards.optJSONObject(index) ?: continue
-                            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
-                            put(
-                                id,
-                                WorkspaceCanvasPosition(
-                                    id = id,
-                                    x = item.optInt("x", 16).coerceIn(0, 2_000),
-                                    y = item.optInt("y", 16).coerceIn(0, 3_000)
-                                )
-                            )
+                            val item = cards.opt(index) as? JSONObject
+                                ?: throw IllegalArgumentException("Workspace canvas card at index $index is malformed.")
+                            val id = requiredString(item, "id")
+                            require(id.isNotBlank()) { "Workspace canvas card at index $index has an empty id." }
+                            val x = requiredInteger(item, "x")
+                            val y = requiredInteger(item, "y")
+                            require(x in 0..2_000L && y in 0..3_000L) {
+                                "Workspace canvas card '$id' has an out-of-range position."
+                            }
+                            put(id, WorkspaceCanvasPosition(id = id, x = x.toInt(), y = y.toInt()))
                         }
                     }
                     val loaded = buildList {
                         for (index in 0 until array.length()) {
-                            val item = array.optJSONObject(index) ?: continue
-                            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+                            val item = array.opt(index) as? JSONObject
+                                ?: throw IllegalArgumentException("Workspace note at index $index is malformed.")
+                            val id = requiredString(item, "id")
+                            require(id.isNotBlank()) { "Workspace note at index $index has an empty id." }
+                            val title = requiredString(item, "title")
+                            val body = requiredString(item, "body")
+                            val updatedAt = if (item.has("updatedAt") && !item.isNull("updatedAt")) {
+                                requiredInteger(item, "updatedAt")
+                            } else {
+                                0L
+                            }
                             add(
                                 WorkspaceNote(
                                     id = id,
-                                    title = item.optString("title").take(MAX_TITLE_CHARS),
-                                    body = item.optString("body").take(MAX_BODY_CHARS),
-                                    updatedAt = item.optLong("updatedAt", 0L)
+                                    title = title.take(MAX_TITLE_CHARS),
+                                    body = body.take(MAX_BODY_CHARS),
+                                    updatedAt = updatedAt
                                 )
                             )
                         }
@@ -120,9 +169,9 @@ object WorkspaceStore {
                     _canvasPositions.value = loadedPositions
                 }
             } catch (error: Exception) {
-                // Keep the original file intact for recovery. This also blocks writes for unsupported future schemas.
-                if (loadFailure == null) loadFailure = error
-                Log.e(TAG, "Could not load workspace; preserving the file", error)
+                // Never turn an unreadable/malformed snapshot into an empty state that can be overwritten.
+                loadFailure = error
+                Log.e(TAG, "Could not load workspace; preserving the file and disabling writes", error)
             } finally {
                 _ready.value = true
             }
@@ -179,10 +228,14 @@ object WorkspaceStore {
 
     private fun write(notes: List<WorkspaceNote>, positions: Map<String, WorkspaceCanvasPosition>) {
         val target = atomicFile ?: error("WorkspaceStore has not been initialized")
+        val baseFile = workspaceBaseFile ?: error("WorkspaceStore has not been initialized")
         loadFailure?.let { failure ->
-            throw IllegalStateException("The existing workspace file could not be read; it was preserved and no changes were written.", failure)
+            throw IllegalStateException(
+                "The existing workspace file could not be read; it was preserved and no changes were written.",
+                failure
+            )
         }
-        val root = JSONObject()
+        val bytes = JSONObject()
             .put("schemaVersion", SCHEMA_VERSION)
             .put("notes", JSONArray().apply {
                 notes.forEach { note ->
@@ -205,13 +258,33 @@ object WorkspaceStore {
                     )
                 }
             })
+            .toString()
+            .toByteArray(StandardCharsets.UTF_8)
+
         val stream = target.startWrite()
         try {
-            stream.write(root.toString().toByteArray(StandardCharsets.UTF_8))
+            stream.write(bytes)
+            stream.fd.sync()
+        } catch (error: Exception) {
+            runCatching { target.failWrite(stream) }
+            throw error
+        }
+
+        // finishWrite can log a failed rename without throwing. Verify the committed bytes
+        // before publishing new StateFlow values or closing the editor.
+        try {
             target.finishWrite(stream)
         } catch (error: Exception) {
-            target.failWrite(stream)
+            runCatching { target.failWrite(stream) }
             throw error
+        }
+        val committed = try {
+            baseFile.readBytes()
+        } catch (error: Exception) {
+            throw IOException("Workspace write could not be confirmed.", error)
+        }
+        if (!committed.contentEquals(bytes)) {
+            throw IOException("Workspace write was not committed; the previous snapshot was retained.")
         }
     }
 }
