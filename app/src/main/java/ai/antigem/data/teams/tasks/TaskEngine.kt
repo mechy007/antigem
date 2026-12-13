@@ -101,6 +101,13 @@ object TaskEngine {
             val materializingPlanTask = n.deferDispatch &&
                 run.planAcceptedAt == null &&
                 proposedTask != null &&
+                n.requester == "user" &&
+                n.requesterSession == null &&
+                n.parent == null &&
+                n.routineId == null &&
+                n.cardChat == null &&
+                n.needs.isEmpty() &&
+                n.userWords == run.objective &&
                 n.stableId == ProjectPlanPolicy.stableTaskId(run.id, proposedTask.id) &&
                 proposedTask.assignedWorkerId == ownerM.id &&
                 proposedTask.title == n.title.trim().take(60) &&
@@ -114,6 +121,9 @@ object TaskEngine {
                 proposedTask.assignmentReason == n.assignmentReason &&
                 n.assignmentMode == run.assignmentMode &&
                 n.assignmentLocked == (run.assignmentMode == AssignmentMode.HYBRID && proposedTask.assignmentSource == "hybrid_locked")
+            if (n.projectPlanTaskId != null && !materializingPlanTask) {
+                error("Only the project coordinator may materialize a validated proposal task.")
+            }
             if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
@@ -163,10 +173,22 @@ object TaskEngine {
         n.stableId?.let { stableId ->
             require(stableId.matches(Regex("^k_[A-Za-z0-9_-]{8,48}$"))) { "The coordinator supplied an invalid stable task ID." }
             c.db.task(stableId)?.let { existing ->
-                require(existing.projectRunId == effectiveProjectRunId &&
+                require(
+                    existing.projectRunId == effectiveProjectRunId &&
                     existing.owner == ownerM.id &&
-                    existing.brief.trim().equals(n.brief.trim(), true)) {
-                    "The stable project task ID already belongs to a different task."
+                    existing.title == n.title.trim().take(60) &&
+                    existing.brief.trim().equals(n.brief.trim(), true) &&
+                    existing.doneWhen == n.doneWhen?.trim()?.takeIf { it.isNotBlank() } &&
+                    existing.primaryCategory == n.primaryCategory &&
+                    existing.secondaryCategories == n.secondaryCategories &&
+                    existing.customCategoryName == n.customCategoryName &&
+                    existing.assignmentMode == n.assignmentMode &&
+                    existing.assignmentLocked == n.assignmentLocked &&
+                    existing.fallbackAllowed == n.fallbackAllowed &&
+                    existing.assignmentSource == n.assignmentSource &&
+                    existing.assignmentReason == n.assignmentReason
+                ) {
+                    "The stable project task ID already belongs to a different task or routing decision."
                 }
                 return@runCatching existing
             }
@@ -175,7 +197,7 @@ object TaskEngine {
         val inRoot = root?.let { r -> c.db.tasks("rootId = ?", arrayOf(r)).size } ?: 0
         guard(ownerM.id, n.requester, parent, ancestorsOf(parent), inRoot)?.let { error(it) }
         // the same brief to the same member under one parent: the task that exists (a routine's runs are each their own)
-        if (n.routineId == null) c.db.tasks("owner = ? AND status != ?", arrayOf(ownerM.id, TaskStatus.CANCELLED)).firstOrNull {
+        if (n.routineId == null && n.projectPlanTaskId == null) c.db.tasks("owner = ? AND status != ?", arrayOf(ownerM.id, TaskStatus.CANCELLED)).firstOrNull {
             it.parent == n.parent && it.requester == n.requester && it.projectRunId == effectiveProjectRunId &&
                 it.brief.trim().equals(n.brief.trim(), true)
         }?.let { return@runCatching it }
