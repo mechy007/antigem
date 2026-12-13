@@ -26,9 +26,11 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object ProjectRunCoordinator {
     private val locks = ConcurrentHashMap<String, Mutex>()
+    private val progressLocks = ConcurrentHashMap<String, Any>()
     private val planJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     suspend fun generatePlan(runId: String): Result<ProjectRun> {
+        var planningAttemptStarted = false
         return try {
             Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
                 check(TeamCore.attached) { "Teams storage is not ready yet." }
@@ -47,6 +49,7 @@ object ProjectRunCoordinator {
                     updatedAt = now()
                 )
                 TeamCore.db.putProjectRun(run)
+                planningAttemptStarted = true
                 TeamCore.bump()
 
                 val snapshot = run.planningModel
@@ -83,8 +86,15 @@ object ProjectRunCoordinator {
                     if (needsSecureReattach) {
                         TeamCore.db.putSession(savedRow.copy(readOnlyRole = "planning", setupHash = setup.key))
                         TeamCore.live.remove(sessionId)?.let { previous ->
-                            runCatching { previous.stop() }
-                            previous.release()
+                            try {
+                                previous.stop()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // The old session is never reused after its isolation policy changes.
+                            } finally {
+                                previous.release()
+                            }
                         }
                     }
                     if (!needsSecureReattach) {
@@ -156,6 +166,7 @@ object ProjectRunCoordinator {
                         selectedWorkerId = null,
                         fallbackAllowed = false,
                         assignedWorkerId = null,
+                        assignedReviewerId = null,
                         assignmentSource = null,
                         assignmentReason = null,
                         taskId = null
@@ -181,7 +192,7 @@ object ProjectRunCoordinator {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            recordPlanningFailure(runId, failure.message ?: "Planning failed.")
+            if (planningAttemptStarted) recordPlanningFailure(runId, failure.message ?: "Planning failed.")
             Result.failure(failure)
         }
     }
@@ -373,6 +384,7 @@ object ProjectRunCoordinator {
      * peer review has settled. Only a validated PASS can move a run to COMPLETED.
      */
     suspend fun finalAcceptance(runId: String): Result<ProjectRun> {
+        var acceptanceStarted = false
         return try {
             Result.success(locks.getOrPut(runId) { Mutex() }.withLock {
                 check(TeamCore.attached) { "Teams storage is not ready yet." }
@@ -427,8 +439,15 @@ object ProjectRunCoordinator {
                     savedRow = savedRow.copy(readOnlyRole = "planning", setupHash = setup.key)
                     TeamCore.db.putSession(savedRow)
                     TeamCore.live.remove(sessionId)?.let { previous ->
-                        runCatching { previous.stop() }
-                        previous.release()
+                        try {
+                            previous.stop()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // The old session is never reused after its isolation policy changes.
+                        } finally {
+                            previous.release()
+                        }
                     }
                 }
                 val session = if (!needsSecureReattach) {
@@ -440,6 +459,7 @@ object ProjectRunCoordinator {
 
                 run = run.copy(status = ProjectRunStatus.VERIFYING, planningError = null, updatedAt = now())
                 TeamCore.db.putProjectRun(run)
+                acceptanceStarted = true
                 TeamCore.bump()
 
                 val outcome = TeamCore.memberLocks.getOrPut(boss.id) { Mutex() }.withLock {
@@ -518,7 +538,7 @@ object ProjectRunCoordinator {
             throw cancelled
         } catch (failure: Exception) {
             val run = TeamCore.db.projectRun(runId)
-            if (run != null && run.planAcceptedAt != null && run.status != ProjectRunStatus.COMPLETED) {
+            if (acceptanceStarted && run != null && run.planAcceptedAt != null && run.status != ProjectRunStatus.COMPLETED) {
                 val updated = run.copy(
                     status = ProjectRunStatus.VERIFYING,
                     planningError = failure.message?.take(2_000) ?: "Final acceptance could not be completed.",
@@ -565,41 +585,45 @@ object ProjectRunCoordinator {
     /** Recompute project state from persisted worker tasks; called by TaskEngine on every task transition. */
     fun refreshProgress(runId: String) {
         if (!TeamCore.attached) return
-        val run = TeamCore.db.projectRun(runId) ?: return
-        if (run.planAcceptedAt == null || run.status in setOf(
-                ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED
-            )
-        ) return
-        val maxTasks = ProjectPlanPolicy.MAX_TASKS * TaskEngine.MAX_TASKS_PER_ROOT + 1
-        val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = maxTasks)
-        val expectedRoots = run.plan?.tasks.orEmpty().mapNotNull { it.taskId }.toSet()
-        val presentRoots = tasks.map { it.id }.toSet()
-        if (expectedRoots.size != run.plan?.tasks?.size || !presentRoots.containsAll(expectedRoots)) {
-            val updated = run.copy(
-                status = ProjectRunStatus.BLOCKED,
-                planningError = "One or more app-generated plan task rows are missing. Worker progress cannot be verified safely.",
-                updatedAt = now()
-            )
-            runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
-            return
+        val changed = synchronized(progressLocks.getOrPut(runId) { Any() }) {
+            TeamCore.db.transaction {
+                val run = TeamCore.db.projectRun(runId) ?: return@transaction false
+                if (run.planAcceptedAt == null || run.status in setOf(
+                        ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED
+                    )
+                ) return@transaction false
+                val maxTasks = ProjectPlanPolicy.MAX_TASKS * TaskEngine.MAX_TASKS_PER_ROOT + 1
+                val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = maxTasks)
+                val expectedRoots = run.plan?.tasks.orEmpty().mapNotNull { it.taskId }.toSet()
+                val presentRoots = tasks.map { it.id }.toSet()
+                if (expectedRoots.size != run.plan?.tasks?.size || !presentRoots.containsAll(expectedRoots)) {
+                    TeamCore.db.putProjectRun(run.copy(
+                        status = ProjectRunStatus.BLOCKED,
+                        planningError = "One or more app-generated plan task rows are missing. Worker progress cannot be verified safely.",
+                        updatedAt = now()
+                    ))
+                    return@transaction true
+                }
+                if (tasks.isEmpty()) return@transaction false
+                val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
+                val nextStatus = when {
+                    allSettled && tasks.all { it.status == TaskStatus.DONE } -> ProjectRunStatus.VERIFYING
+                    allSettled && tasks.all { it.status == TaskStatus.CANCELLED } -> ProjectRunStatus.CANCELLED
+                    allSettled -> ProjectRunStatus.FAILED
+                    tasks.any { it.status == TaskStatus.NEEDS_YOU } -> ProjectRunStatus.WAITING_FOR_USER
+                    tasks.any { it.status == TaskStatus.REVIEW } -> ProjectRunStatus.REVIEW
+                    else -> ProjectRunStatus.RUNNING
+                }
+                if (run.status == nextStatus) return@transaction false
+                TeamCore.db.putProjectRun(run.copy(
+                    status = nextStatus,
+                    completedAt = if (nextStatus in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) now() else null,
+                    updatedAt = now()
+                ))
+                true
+            }
         }
-        if (tasks.isEmpty()) return
-        val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
-        val nextStatus = when {
-            allSettled && tasks.all { it.status == TaskStatus.DONE } -> ProjectRunStatus.VERIFYING
-            allSettled && tasks.all { it.status == TaskStatus.CANCELLED } -> ProjectRunStatus.CANCELLED
-            allSettled -> ProjectRunStatus.FAILED
-            tasks.any { it.status == TaskStatus.NEEDS_YOU } -> ProjectRunStatus.WAITING_FOR_USER
-            tasks.any { it.status == TaskStatus.REVIEW } -> ProjectRunStatus.REVIEW
-            else -> ProjectRunStatus.RUNNING
-        }
-        if (run.status == nextStatus) return
-        val updated = run.copy(
-            status = nextStatus,
-            completedAt = if (nextStatus in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) now() else null,
-            updatedAt = now()
-        )
-        runCatching { TeamCore.db.putProjectRun(updated); TeamCore.bump() }
+        if (changed) TeamCore.bump()
     }
 
     private suspend fun workerCandidates(run: ProjectRun): List<WorkerCandidate> = run.workers.map { snapshot ->
