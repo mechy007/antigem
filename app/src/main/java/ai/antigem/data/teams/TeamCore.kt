@@ -92,7 +92,7 @@ object TeamCore {
         // a member's chat on the normal chat screen keeps its persona and tools
         AgentTeamLinks.claude = { id ->
             screenSetup(id)?.let { setup ->
-                if (setup.persona.contains(ai.antigem.data.teams.project.PlanningProviderPolicy.READ_ONLY_PERSONA_MARKER)) {
+                if (setup.readOnlyRole == "planning" || setup.readOnlyRole == "review") {
                     engine.claudePlanningSetup(setup)
                 } else {
                     engine.claudeSetup(setup)
@@ -524,51 +524,65 @@ object TeamCore {
     /** The setup of the member chat [nativeId] for the screen's backends (null: not a member's chat). */
     private fun screenSetup(nativeId: String): EngineRunner.Setup? {
         if (!attached) return null
-        val s = db.sessionByNative(nativeId) ?: return null
-        val m = member(s.memberId) ?: return null
-        val inferredRole = s.readOnlyRole ?: when (s.place) {
-            Place.HELPER -> "planning".takeIf { db.projectRuns().any { run -> run.planningSessionId == s.id } }
+        val session = db.sessionByNative(nativeId) ?: return null
+        val inferredRole = session.readOnlyRole ?: when (session.place) {
+            Place.HELPER -> "planning".takeIf { db.projectRuns().any { run -> run.planningSessionId == session.id } }
             Place.TASK -> "review".takeIf {
-                s.taskId?.let { id -> db.task(id) }?.let { task ->
-                    task.projectRunId != null && task.reviewer == s.memberId
+                session.taskId?.let { id -> db.task(id) }?.let { task ->
+                    task.projectRunId != null && task.reviewer == session.memberId
                 } == true
             }
             else -> null
         }
         if (inferredRole != null) {
-            // Never fall back to the normal member setup for a planner/reviewer chat, including legacy rows
-            // written before the readOnlyRole migration.
+            // Resolve the isolation contract before looking up the member. A deleted member must
+            // never turn a persisted planner/reviewer transcript into an ordinary executable chat.
             if (inferredRole !in setOf("planning", "review")) return null
-            if (s.readOnlyRole != inferredRole) db.putSession(s.copy(readOnlyRole = inferredRole))
+            if (session.readOnlyRole != inferredRole) db.putSession(session.copy(readOnlyRole = inferredRole))
             val snapshot = when (inferredRole) {
-                "planning" -> db.projectRuns().firstOrNull { it.planningSessionId == s.id }?.planningModel
-                "review" -> s.taskId?.let { db.task(it) }?.projectRunId?.let { db.projectRun(it) }
-                    ?.workers?.firstOrNull { it.memberId == s.memberId }
+                "planning" -> db.projectRuns().firstOrNull { it.planningSessionId == session.id }?.planningModel
+                "review" -> session.taskId?.let { db.task(it) }?.projectRunId?.let { db.projectRun(it) }
+                    ?.workers?.firstOrNull { it.memberId == session.memberId }
                 else -> null
             }
             val agent = snapshot?.agentId?.let { id -> runCatching { AgentKind.valueOf(id) }.getOrNull() }
-                ?: s.agent
+                ?: session.agent
             if (!ai.antigem.data.teams.project.PlanningProviderPolicy.supports(agent)) return null
-            val model = snapshot?.modelId?.takeIf { it.isNotBlank() }
-                ?: if (inferredRole == "review") m.workChoice.model else m.talk.model
-            val effort = snapshot?.effort ?: if (inferredRole == "review") m.workChoice.effort else m.talk.effort
-            val readOnlyMember = m.copy(
+            val model = snapshot?.modelId?.takeIf { it.isNotBlank() }.orEmpty()
+            val effort = snapshot?.effort.orEmpty()
+            val member = member(session.memberId)
+            if (member == null) {
+                return EngineRunner.Setup(
+                    key = "readonly:${inferredRole}:${session.id}",
+                    sessionId = session.id,
+                    persona = "AntiGem isolated read-only session. No execution, shell, edits, writes, task dispatch, or Team MCP access. ${ai.antigem.data.teams.project.PlanningProviderPolicy.READ_ONLY_PERSONA_MARKER}",
+                    token = "",
+                    access = Access.READ,
+                    folder = null,
+                    model = model,
+                    effort = effort,
+                    title = "Read-only · ${session.title}",
+                    readOnlyRole = inferredRole
+                )
+            }
+            val readOnlyMember = member.copy(
                 agent = agent.name,
-                talk = ModelChoice(model, effort),
-                work = ModelChoice(model, effort),
+                talk = ModelChoice(model.ifBlank { member.talk.model }, effort),
+                work = ModelChoice(model.ifBlank { member.workChoice.model }, effort),
                 backupModels = emptyList(),
                 access = Access.READ
             )
-            // This is only a chat-screen setup callback, not an execution health decision. Preserve the exact
-            // persisted model and never attach worker MCP tools.
-            val readOnlyHealth = MemberHealth.Status(ok = true, model = model, effort = effort)
-            return if (inferredRole == "review") {
-                reviewSetupFor(readOnlyMember, s.id, readOnlyHealth)
+            val safeModel = model.ifBlank { if (inferredRole == "review") member.workChoice.model else member.talk.model }
+            val health = MemberHealth.Status(ok = true, model = safeModel, effort = effort)
+            val base = if (inferredRole == "review") {
+                reviewSetupFor(readOnlyMember, session.id, health)
             } else {
-                planningSetupFor(readOnlyMember, s.id, readOnlyHealth)
+                planningSetupFor(readOnlyMember, session.id, health)
             }
+            return base.copy(readOnlyRole = inferredRole)
         }
-        return setupFor(m, s.id, MemberHealth.check(vm, m))
+        val m = member(session.memberId) ?: return null
+        return setupFor(m, session.id, MemberHealth.check(vm, m))
     }
 
     internal fun setupFor(
@@ -607,7 +621,8 @@ object TeamCore {
             sessionId = sessionId, persona = persona, token = if (planningOnly) "" else token,
             access = if (planningOnly) Access.TALK else m.access,
             folder = m.folder, model = selectedModel, effort = selectedEffort,
-            title = "◆ ${m.name}"
+            title = "◆ ${m.name}",
+            readOnlyRole = if (planningOnly) readOnlyRole else null
         )
     }
 
