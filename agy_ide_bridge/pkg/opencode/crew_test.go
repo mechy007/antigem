@@ -22,7 +22,8 @@ func TestPlanningCrewAgentUsesCrewNamespaceAndDenyAllPermissions(t *testing.T) {
 		Servers: map[string]json.RawMessage{},
 	}
 	config := map[string]interface{}{}
-	mergeCrew(config, map[string]json.RawMessage{}, doc)
+	servers := map[string]json.RawMessage{}
+	mergeCrew(config, servers, doc)
 
 	agents, ok := config["agents"].(map[string]json.RawMessage)
 	if !ok {
@@ -48,7 +49,7 @@ func TestPlanningCrewAgentUsesCrewNamespaceAndDenyAllPermissions(t *testing.T) {
 		agent.Permissions[0].Effect != "deny" {
 		t.Fatalf("Planning Model permissions are not deny-all: %#v", agent.Permissions)
 	}
-	if len(doc.Servers) != 0 {
-		t.Fatalf("planning-only setup unexpectedly registers MCP servers: %#v", doc.Servers)
+	if len(doc.Servers) != 0 || len(servers) != 0 {
+		t.Fatalf("planning-only setup unexpectedly registers MCP servers: doc=%#v merged=%#v", doc.Servers, servers)
 	}
 }
