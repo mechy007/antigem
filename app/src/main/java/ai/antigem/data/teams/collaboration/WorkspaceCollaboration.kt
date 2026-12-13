@@ -252,7 +252,13 @@ object WorkspaceCollaboration {
         persistSnapshot()
         val decisionPrompt = arbitrationPrompt(brief, successfulAnalyses, successfulReviews)
         val leadAnalysis = successfulAnalyses.first { it.memberId == lead.id }
-        val decision = invoke(lead, decisionPrompt, newTopic = false, topicId = leadAnalysis.teamSessionId)
+        val leadReview = successfulReviews.firstOrNull { it.memberId == lead.id }
+        val decision = invoke(
+            lead,
+            decisionPrompt,
+            newTopic = false,
+            topicId = leadReview?.teamSessionId ?: leadAnalysis.teamSessionId
+        )
         _state.value = _state.value.copy(
             decision = decision,
             phase = if (decision.status == "done" && decision.text.isNotBlank()) "completed" else "failed",
@@ -331,6 +337,9 @@ object WorkspaceCollaboration {
 
     private suspend fun invoke(member: Member, prompt: String, newTopic: Boolean, topicId: String? = null): AgentResult {
         return try {
+            require(newTopic || !topicId.isNullOrBlank()) {
+                "The collaboration topic is unavailable; refusing to send review content to an unrelated DM."
+            }
             val reply = TeamTurns.dm(
                 m0 = member,
                 text = prompt,
