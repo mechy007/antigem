@@ -87,7 +87,7 @@ object TaskEngine {
     fun create(n: NewTask): Result<TeamTask> = runCatching {
         val members = c.members.value
         val team = c.teams.value.firstOrNull { it.id == n.to || it.name.replace(" ", "").equals(n.to.removePrefix("@").replace(" ", ""), true) }
-        val ownerM = team?.lead?.let { c.member(it) } ?: c.member(n.to.removePrefix("@"))
+        var ownerM = team?.lead?.let { c.member(it) } ?: c.member(n.to.removePrefix("@"))
             ?: error("Nobody and no team is called \"${n.to}\". Colleagues: ${members.joinToString { it.name }}.")
         val parent = n.parent?.let { c.db.task(it) }
         if (parent?.projectRunId != null && n.projectRunId != null && parent.projectRunId != n.projectRunId) {
@@ -133,6 +133,16 @@ object TaskEngine {
                 parent.projectRunId == run.id &&
                 !parent.settled &&
                 parent.owner == n.requester
+            if (effectiveAssignmentMode == AssignmentMode.MANUAL && n.requester != "user" && !workerChildTask) {
+                error("Manual-mode project tasks require an explicit user-selected worker.")
+            }
+            // In Manual mode a worker may propose a child, but cannot choose its executor.
+            // Keep it assigned to the proposing worker as a non-dispatched placeholder until the user reassigns it.
+            val manualChildProposal = workerChildTask && effectiveAssignmentMode == AssignmentMode.MANUAL
+            if (manualChildProposal) {
+                ownerM = c.member(n.requester)
+                    ?: error("The proposing worker is no longer in the project roster.")
+            }
             if (run.status !in ProjectRunStatus.ACCEPTS_TASKS && !materializingPlanTask && !workerChildTask) {
                 error("This project run is not accepting new tasks in its current state.")
             }
@@ -165,9 +175,6 @@ object TaskEngine {
         }
         if (n.fallbackAllowed && effectiveAssignmentMode == AssignmentMode.AUTOMATIC) {
             error("Fallback permission is only valid for Manual or Hybrid assignments.")
-        }
-        if (effectiveProjectRunId != null && effectiveAssignmentMode == AssignmentMode.MANUAL && n.requester != "user") {
-            error("Manual-mode project tasks require an explicit user-selected worker.")
         }
         val effectiveAssignmentSource = n.assignmentSource ?: when {
             effectiveAssignmentMode == AssignmentMode.MANUAL -> "manual"
@@ -235,7 +242,10 @@ object TaskEngine {
         c.db.putTask(t)
         c.db.addActivity("task", "#${t.num} \"${t.title}\" given to ${ownerM.name} by ${nameOf(t.requester)}", memberId = ownerM.id, taskId = t.id)
         parent?.let { p -> if (p.status == TaskStatus.DOING) c.db.putTask(p.copy(status = TaskStatus.WAITING, note = "waiting on colleagues", updatedAt = now())) }
-        if (!n.deferDispatch) dispatchIfReady(t)
+        val manualChildProposal = effectiveProjectRunId != null &&
+            effectiveAssignmentMode == AssignmentMode.MANUAL &&
+            n.requester != "user" && parent != null
+        if (!n.deferDispatch && !manualChildProposal) dispatchIfReady(t)
         refreshCards(t)
         t
     }
