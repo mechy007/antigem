@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -29,6 +30,7 @@ object WorkspaceCollaboration {
     const val MAX_ANALYSIS_CHARS = 5_000
     const val MAX_REVIEW_CHARS = 3_000
 
+    @Serializable
     data class AgentResult(
         val memberId: String,
         val memberName: String,
@@ -41,6 +43,7 @@ object WorkspaceCollaboration {
         val durationMs: Long? = null
     )
 
+    @Serializable
     data class Snapshot(
         val id: String = "",
         val objective: String = "",
@@ -52,7 +55,8 @@ object WorkspaceCollaboration {
         val decision: AgentResult? = null,
         val error: String? = null,
         val startedAt: Long? = null,
-        val completedAt: Long? = null
+        val completedAt: Long? = null,
+        @Transient val persistenceWarning: String? = null
     ) {
         val isRunning: Boolean
             get() = phase in setOf("independent_analysis", "peer_review", "arbitration")
