@@ -209,6 +209,18 @@ object ProjectRunPolicy {
             if (plan.tasks.any { it.assignedWorkerId != null && it.assignedWorkerId !in run.workerMemberIds }) {
                 return "An assigned plan task points outside the project's immutable worker roster."
             }
+            if (plan.tasks.any { it.assignedWorkerId != null && (it.assignmentSource.isNullOrBlank() || it.assignmentReason.isNullOrBlank()) }) {
+                return "Every routed plan task must retain its assignment source and reason."
+            }
+            if (plan.tasks.any { it.taskId != null && it.taskId != ProjectPlanPolicy.stableTaskId(run.id, it.id) }) {
+                return "A materialized plan task must retain its app-generated stable task ID."
+            }
+            if (run.planAcceptedAt != null && plan.tasks.any {
+                    it.assignedWorkerId == null || it.taskId == null || it.assignmentSource.isNullOrBlank() || it.assignmentReason.isNullOrBlank()
+                }
+            ) {
+                return "An approved plan must have a complete worker routing and materialization snapshot."
+            }
             if (plan.tasks.any { it.selectedWorkerId != null && it.selectedWorkerId !in run.workerMemberIds }) {
                 return "A user-selected plan worker points outside the project's immutable worker roster."
             }
