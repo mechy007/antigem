@@ -142,7 +142,7 @@ object ProjectRunPolicy {
         if (run.id.isBlank()) return "A project run needs a stable ID."
         if (run.objective.isBlank() || run.objective.length > 8_000) return "The objective must contain 1–8,000 characters."
         if (run.planningMemberId.isBlank()) return "A project run needs exactly one Planning Model."
-        if (!isSupportedWorkerAgent(run.planningModel.agentId)) return "The Planning Model must use a supported remote coding agent."
+        PlanningProviderPolicy.validate(run.planningModel.agentId)?.let { return it }
         if (run.planningModel.modelId.isBlank()) return "Choose an explicit Planning Model model so the run can preserve its exact provider/model identity."
         if (run.workers.size !in 2..4) return "A project run must have between two and four Working Models."
         if (run.workers.any { it.memberId.isBlank() || !isSupportedWorkerAgent(it.agentId) || it.modelId.isBlank() }) {

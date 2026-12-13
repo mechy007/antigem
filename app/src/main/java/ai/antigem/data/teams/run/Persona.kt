@@ -22,8 +22,10 @@ object Persona {
         val teamNotes: Map<String, String>,
         /** Every member of the company (for names and roles). */
         val roster: List<Member>,
-        /** The member's agent has `team_mcp` (false: AGY / dsh before the user allowed the global entry). */
+        /** The member's agent has `team_mcp` (false when unavailable or deliberately isolated). */
         val hasTools: Boolean,
+        /** A Planning Model has read/search tools only, never team MCP or execution tools. */
+        val hasReadOnlyTools: Boolean = false,
         /** Tools come through a shared server that needs the `me` argument (Antigravity, DeepSeek Harness). */
         val meToken: String? = null,
         /** Colleague id → facts made by code ("worked together 7× · last 3 Dec · …", docs/teams/05-growth.md). */
@@ -83,7 +85,10 @@ object Persona {
         appendLine(i.memory.trim().ifBlank { "(empty)" })
         appendLine()
         appendLine("## Your tools")
-        if (!i.hasTools) {
+        if (i.hasReadOnlyTools) {
+            appendLine("## Planning Model read-only capabilities")
+            appendLine("You may inspect and search project files. These capabilities are read-only: do not edit or write files, run commands or shells, build or test, create or change tasks, contact workers, or perform outward actions. Return a proposed plan, task breakdown, dependencies, risks, and acceptance checks to AntiGem's project coordinator. The app, not you, creates and dispatches worker tasks.")
+        } else if (!i.hasTools) {
             appendLine("You have no team tools in this agent yet (the user has not allowed them). Talk only; if you need a colleague, say so in your reply.")
         } else {
             appendLine("Your team tools (MCP server \"team\"/\"antigem_team\"): team_info (who's who, your chats and tasks), team_message (write to a colleague privately, to a team, or in a chat you are in), team_task (hand work to a colleague or a team; finish, ask about or block your own tasks), team_note (remember a fact, a lesson about how you work, or a note about a person; leads: suggest a team rule), team_later (suggest a routine; it runs only if the user accepts it).")

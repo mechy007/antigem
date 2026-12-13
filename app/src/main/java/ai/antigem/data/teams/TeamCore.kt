@@ -527,7 +527,8 @@ object TeamCore {
         h: MemberHealth.Status,
         work: Boolean = false,
         modelOverride: String? = null,
-        effortOverride: String? = null
+        effortOverride: String? = null,
+        planningOnly: Boolean = false
     ): EngineRunner.Setup {
         val shared = engine.sharedTools(m.agentKind)
         val token = TeamSecret.token(sessionId)
@@ -541,8 +542,9 @@ object TeamCore {
             teams = _teams.value,
             teamNotes = _teams.value.associate { it.id to files.readTeamNotes(it.id) },
             roster = _members.value,
-            hasTools = !shared || globalAllowed(m.agentKind),
-            meToken = if (shared) token else null,
+            hasTools = !planningOnly && (!shared || globalAllowed(m.agentKind)),
+            hasReadOnlyTools = planningOnly,
+            meToken = if (shared && !planningOnly) token else null,
             stats = _members.value.filter { it.id != m.id }.mapNotNull { o -> ai.antigem.data.teams.growth.Growth.statsLine(m.id, o.id)?.let { o.id to it } }.toMap()
         ))
         val choice = if (work) m.workChoice else m.talk
@@ -550,11 +552,19 @@ object TeamCore {
         val selectedEffort = effortOverride ?: h.effort.ifBlank { choice.effort }
         return EngineRunner.Setup(
             key = Persona.hash(persona, m.access, selectedModel, selectedEffort),
-            sessionId = sessionId, persona = persona, token = token, access = m.access,
+            sessionId = sessionId, persona = persona, token = if (planningOnly) "" else token,
+            access = if (planningOnly) Access.TALK else m.access,
             folder = m.folder, model = selectedModel, effort = selectedEffort,
             title = "◆ ${m.name}"
         )
     }
+
+    /** Build a boss persona with no team token/MCP tools and explicit read-only analysis capabilities. */
+    internal fun planningSetupFor(
+        m: Member,
+        sessionId: String,
+        health: MemberHealth.Status
+    ): EngineRunner.Setup = setupFor(m, sessionId, health, planningOnly = true)
 
     internal fun globalAllowed(agent: AgentKind) = files.readCompany().globalTools[agent.name] == "allowed"
 
