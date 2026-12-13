@@ -244,7 +244,7 @@ object ProjectRunCoordinator {
                 if (run.planAcceptedAt != null) {
                     TeamCore.db.tasks("projectRunId = ?", arrayOf(runId)).forEach { TaskEngine.dispatchIfReady(it) }
                     refreshProgress(runId)
-                    return@withLock (TeamCore.db.projectRun(runId) ?: run)
+                    return@withRunLock (TeamCore.db.projectRun(runId) ?: run)
                 }
                 ProjectPlanPolicy.validate(initialPlan)?.let { error(it) }
                 check(run.status == ProjectRunStatus.WAITING_FOR_USER || initialPlan.tasks.any { it.assignedWorkerId != null }) {
