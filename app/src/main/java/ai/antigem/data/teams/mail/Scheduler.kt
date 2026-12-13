@@ -143,9 +143,12 @@ object Scheduler {
             val first = letters.minWith(compareBy({ it.priority }, { it.createdAt }))
             val place = placeOf(first)
             val batch = letters.filter { placeOf(it) == place }
-            val projectRunId = batch.firstOrNull()?.taskId?.let { c.db.task(it)?.projectRunId }
+            val hasProjectWork = batch.any { letter ->
+                letter.taskId?.let { c.db.task(it)?.projectRunId != null } == true
+            }
             // Project TaskTurns validates the immutable captured provider/model snapshot itself.
-            if (projectRunId == null && !MemberHealth.check(c.vm, m).ok) continue
+            // Mixed batches are safe too: each ordinary task performs its own health check in sessionFor.
+            if (!hasProjectWork && !MemberHealth.check(c.vm, m).ok) continue
             if (low && !userWork(batch)) continue
             // the daily budget: work the user didn't directly ask for waits (docs/teams/09-safety.md § Budgets)
             if (!userWork(batch) && ai.antigem.data.teams.safety.Budget.exhausted()) {
