@@ -180,41 +180,68 @@ object ProjectRunCoordinator {
 
                 val assignedPlan = initialPlan.copy(tasks = initialPlan.tasks.map { task ->
                     val selected = userAssignments[task.id]?.takeIf { it.isNotBlank() } ?: task.selectedWorkerId
-                    task.copy(selectedWorkerId = selected, fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed)
+                    if (task.assignedWorkerId != null && selected != task.selectedWorkerId) {
+                        error("Task '${task.title}' already has a persisted routing decision; its worker selection cannot be changed during recovery.")
+                    }
+                    task.copy(
+                        selectedWorkerId = selected,
+                        fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed
+                    )
                 })
                 val planRun = run.copy(plan = assignedPlan, status = ProjectRunStatus.READY, updatedAt = now())
                 val candidates = workerCandidates(planRun)
                 val decisions = assignedPlan.tasks.associate { task ->
-                    val request = AssignmentRequest(
-                        primaryCategory = task.primaryCategory,
-                        secondaryCategories = task.secondaryCategories,
-                        customCategoryName = task.customCategoryName,
-                        requiredCapabilities = task.requiredCapabilities.toSet(),
-                        mode = planRun.assignmentMode,
-                        priority = planRun.priority,
-                        selectedWorkerId = if (planRun.assignmentMode == AssignmentMode.MANUAL) task.selectedWorkerId else null,
-                        lockedWorkerId = if (planRun.assignmentMode == AssignmentMode.HYBRID) task.selectedWorkerId else null,
-                        fallbackAllowed = task.fallbackAllowed
-                    )
-                    val decision = ProjectRunPolicy.assign(planRun, request, candidates)
-                    val assigned = when (decision) {
-                        is AssignmentDecision.Assigned -> decision
-                        is AssignmentDecision.Blocked -> error("Task '${task.title}': ${decision.reason}")
-                        is AssignmentDecision.Invalid -> error("Task '${task.title}': ${decision.reason}")
+                    val savedWorkerId = task.assignedWorkerId
+                    if (savedWorkerId != null) {
+                        check(savedWorkerId in planRun.workerMemberIds) { "A persisted assignment points outside the worker roster." }
+                        val savedDecision = AssignmentDecision.Assigned(
+                            workerId = savedWorkerId,
+                            source = task.assignmentSource ?: "persisted",
+                            reason = task.assignmentReason ?: "Resumed the previously saved worker assignment."
+                        )
+                        task.id to Pair(savedDecision, savedWorkerId)
+                    } else {
+                        val request = AssignmentRequest(
+                            primaryCategory = task.primaryCategory,
+                            secondaryCategories = task.secondaryCategories,
+                            customCategoryName = task.customCategoryName,
+                            requiredCapabilities = task.requiredCapabilities.toSet(),
+                            mode = planRun.assignmentMode,
+                            priority = planRun.priority,
+                            selectedWorkerId = if (planRun.assignmentMode == AssignmentMode.MANUAL) task.selectedWorkerId else null,
+                            lockedWorkerId = if (planRun.assignmentMode == AssignmentMode.HYBRID) task.selectedWorkerId else null,
+                            fallbackAllowed = task.fallbackAllowed
+                        )
+                        val decision = ProjectRunPolicy.assign(planRun, request, candidates)
+                        val assigned = when (decision) {
+                            is AssignmentDecision.Assigned -> decision
+                            is AssignmentDecision.Blocked -> error("Task '${task.title}': ${decision.reason}")
+                            is AssignmentDecision.Invalid -> error("Task '${task.title}': ${decision.reason}")
+                        }
+                        task.id to Pair(assigned, assigned.workerId)
                     }
-                    task.id to Pair(assigned, assigned.workerId)
                 }
+                val routedPlan = assignedPlan.copy(tasks = assignedPlan.tasks.map { task ->
+                    val (decision, workerId) = decisions.getValue(task.id)
+                    task.copy(
+                        assignedWorkerId = workerId,
+                        assignmentSource = decision.source,
+                        assignmentReason = decision.reason
+                    )
+                })
+                val routedRun = run.copy(plan = routedPlan, status = ProjectRunStatus.READY, updatedAt = now())
 
-                // Persist user locks before creating tasks. An app restart can resume the same choices.
-                run = run.copy(plan = assignedPlan, planningError = null, updatedAt = now())
+                // Persist every worker decision before creating tasks; retries never silently reroute.
+                run = run.copy(plan = routedPlan, planningError = null, updatedAt = now())
                 TeamCore.db.putProjectRun(run)
 
-                val stableIds = assignedPlan.tasks.associate { it.id to stableTaskId(run.id, it.id) }
+                val stableIds = routedPlan.tasks.associate { it.id to stableTaskId(run.id, it.id) }
                 val materialized = mutableListOf<ai.antigem.data.teams.TeamTask>()
                 try {
-                    for (task in assignedPlan.tasks) {
+                    for (task in routedPlan.tasks) {
                         val (decision, ownerId) = decisions.getValue(task.id)
-                        val reviewer = chooseReviewer(planRun, ownerId, candidates, task.requiresReview)
+                        val existing = TeamCore.db.task(stableIds.getValue(task.id))
+                        val reviewer = existing?.reviewer ?: chooseReviewer(routedRun, ownerId, candidates, task.requiresReview)
                         val created = TaskEngine.create(
                             TaskEngine.NewTask(
                                 requester = "user",
@@ -242,13 +269,13 @@ object ProjectRunCoordinator {
                         materialized += created
                     }
 
-                    for (task in assignedPlan.tasks) {
+                    for (task in routedPlan.tasks) {
                         val actual = TeamCore.db.task(stableIds.getValue(task.id)) ?: error("A created project task disappeared.")
                         val dependencies = task.dependencies.map { dependency -> stableIds[dependency] ?: error("Unknown dependency '$dependency'.") }
                         TaskEngine.update(actual.copy(needs = dependencies))
                     }
 
-                    val persistedPlan = assignedPlan.copy(tasks = assignedPlan.tasks.map { task ->
+                    val persistedPlan = routedPlan.copy(tasks = routedPlan.tasks.map { task ->
                         task.copy(taskId = stableIds.getValue(task.id))
                     })
                     val accepted = run.copy(
