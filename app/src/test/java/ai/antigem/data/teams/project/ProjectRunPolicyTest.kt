@@ -71,7 +71,7 @@ class ProjectRunPolicyTest {
             AssignmentRequest(primaryCategory = TaskCategory.CODING),
             listOf(candidate("worker-a"), candidate("worker-b"))
         ) as AssignmentDecision.Blocked
-        assertEquals("run_not_active", decision.code)
+        assertEquals("run_not_accepting_tasks", decision.code)
     }
 
     @Test fun duplicateCandidateSnapshotsAreRejected() {
@@ -81,6 +81,30 @@ class ProjectRunPolicyTest {
             listOf(candidate("worker-a"), candidate("worker-a"))
         ) as AssignmentDecision.Invalid
         assertTrue(decision.reason.contains("duplicate"))
+    }
+
+    @Test fun taskCategoriesAreRequiredWorkerCapabilitiesEvenWithoutExtraCapabilityFilters() {
+        val decision = ProjectRunPolicy.assign(
+            run(),
+            AssignmentRequest(primaryCategory = TaskCategory.CODING, secondaryCategories = listOf(TaskCategory.TESTING)),
+            listOf(
+                candidate("worker-a", capabilities = setOf(TaskCategory.CODING)),
+                candidate("worker-b", capabilities = setOf(TaskCategory.CODING, TaskCategory.TESTING))
+            )
+        ) as AssignmentDecision.Assigned
+        assertEquals("worker-b", decision.workerId)
+    }
+
+    @Test fun customTaskCategoryMapsToStableCustomCapabilitySlug() {
+        val decision = ProjectRunPolicy.assign(
+            run(),
+            AssignmentRequest(primaryCategory = TaskCategory.CUSTOM, customCategoryName = "Game Tools"),
+            listOf(
+                candidate("worker-a", capabilities = setOf("custom:game-tools")),
+                candidate("worker-b", capabilities = setOf("custom:art"))
+            )
+        ) as AssignmentDecision.Assigned
+        assertEquals("worker-a", decision.workerId)
     }
 
     @Test fun projectRunSnapshotRoundTripsWithoutChangingTheRoster() {
