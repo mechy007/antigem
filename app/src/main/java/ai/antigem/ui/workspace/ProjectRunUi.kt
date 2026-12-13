@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ai.antigem.data.teams.Member
+import ai.antigem.data.teams.TaskStatus
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.project.AssignmentMode
 import ai.antigem.data.teams.project.AssignmentPriority
@@ -107,10 +108,20 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
     val byId = remember(members) { members.associateBy { it.id } }
     val boss = byId[run.planningMemberId]
     val workers = run.workers.map { snapshot -> byId[snapshot.memberId] }
+    val projectTasks = remember(run.id, run.updatedAt) {
+        if (TeamCore.attached) {
+            TeamCore.db.tasks(
+                "projectRunId = ?",
+                arrayOf(run.id),
+                limit = ProjectPlanPolicy.MAX_TASKS * ai.antigem.data.teams.tasks.TaskEngine.MAX_TASKS_PER_ROOT + 1
+            )
+        } else emptyList()
+    }
+    val allProjectTasksDone = projectTasks.isNotEmpty() && projectTasks.all { it.status == TaskStatus.DONE }
     val scope = rememberCoroutineScope()
     var busy by remember(run.id) { mutableStateOf(false) }
     var reviewOpen by remember(run.id) { mutableStateOf(false) }
-    var error by remember(run.id) { mutableStateOf<String?>(run.planningError) }
+    var error by remember(run.id, run.updatedAt) { mutableStateOf<String?>(run.planningError) }
 
     Card {
         Column(
@@ -148,7 +159,28 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (run.status !in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) {
+                    if (allProjectTasksDone && run.status != ProjectRunStatus.COMPLETED) {
+                        Text(
+                            "All worker tasks are DONE. The project is not complete until the Planning Model accepts the result.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                error = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        ProjectRunCoordinator.finalAcceptance(run.id)
+                                    }
+                                    busy = false
+                                    result.onFailure { error = it.message ?: "Final acceptance could not be completed." }
+                                    TeamCore.bump()
+                                }
+                            }
+                        ) { Text(if (busy) "Checking acceptance…" else "Planning Model · final acceptance") }
+                    } else if (run.status !in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) {
                         OutlinedButton(
                             enabled = !busy,
                             onClick = {
