@@ -59,6 +59,47 @@ func TestCrewArgsWriteFilesAndFlags(t *testing.T) {
 	}
 }
 
+
+ // A Planning Model must have neither built-in tools nor inherited user MCP servers.
+func TestPlanningCrewArgsDisableAllToolsAndUserMcp(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(home, home, "")
+	none := []string{}
+	c := &CrewSpawn{
+		Key:       "planning-only",
+		StrictMcp: true,
+		Tools:     &none,
+	}
+	args, err := m.crewArgs("123e4567-e89b-12d3-a456-426614174010", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolsAt := -1
+	for i, arg := range args {
+		if arg == "--tools" {
+			toolsAt = i
+		}
+		if arg == "--mcp-config" || arg == "--allowedTools" {
+			t.Fatalf("planning session unexpectedly enabled tools or MCP: %v", args)
+		}
+	}
+	if toolsAt < 0 || toolsAt+1 >= len(args) || args[toolsAt+1] != "" {
+		t.Fatalf("empty builtin tool set was not passed to Claude CLI: %q", args)
+	}
+	if !containsArg(args, "--strict-mcp-config") {
+		t.Fatalf("strict MCP isolation was not enabled: %q", args)
+	}
+}
+
+func containsArg(args []string, want string) bool {
+	for _, arg := range args {
+		if arg == want {
+			return true
+		}
+	}
+	return false
+}
+
 // bridge_config merges the setup; an empty key removes it.
 func TestConfigureCrew(t *testing.T) {
 	home := t.TempDir()
