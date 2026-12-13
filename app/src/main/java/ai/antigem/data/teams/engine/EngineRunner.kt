@@ -134,7 +134,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
     }
 
     /**
-     * Starts a Planning Model session with a provider-enforced no-tools boundary.
+     * Starts a Planning Model session with a provider-enforced no-execution boundary.
      *
      * This intentionally does not call the normal member-session starter: the boss receives
      * neither a team MCP token nor worker tools. Unsupported providers fail closed.
@@ -217,7 +217,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         }
     }
 
-    /** Claude: read/search/web tools only, no MCP servers, strict MCP configuration, and no execution tools. */
+    /** Claude: read/search tools only, no MCP servers, strict MCP configuration, and no execution tools. */
     fun claudePlanningSetup(setup: Setup) = CrewSpawnFrame(
         key = setup.key + ":planning-only",
         append_system_prompt = setup.persona,
@@ -228,7 +228,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
         ask_tools = emptyList()
     )
 
-    /** OpenCode: an independent hidden agent with read/search/web access only and no AntiGem MCP registration. */
+    /** OpenCode: an independent hidden agent with read/search access only and no AntiGem MCP registration. */
     private suspend fun applyOpenCodePlanningAgent(setup: Setup) {
         val planningPermissions = buildJsonArray {
             add(rule("*", "deny"))
