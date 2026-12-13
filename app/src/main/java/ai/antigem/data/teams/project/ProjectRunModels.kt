@@ -89,6 +89,8 @@ data class ProjectPlanTask(
     val fallbackAllowed: Boolean = false,
     /** Coordinator-owned routing result persisted before task creation for crash-safe retries. */
     val assignedWorkerId: String? = null,
+    /** Coordinator-owned independent reviewer, persisted before approval materialization. */
+    val assignedReviewerId: String? = null,
     val assignmentSource: String? = null,
     val assignmentReason: String? = null,
     /** Stable AntiGem task ID, assigned by the coordinator after an accepted plan is materialized. */
@@ -223,7 +225,16 @@ object ProjectRunPolicy {
             if (plan.tasks.any { it.assignedWorkerId != null && (it.assignmentSource.isNullOrBlank() || it.assignmentReason.isNullOrBlank()) }) {
                 return "Every routed plan task must retain its assignment source and reason."
             }
-            if (plan.tasks.any { it.assignedWorkerId == null && (it.assignmentSource != null || it.assignmentReason != null || it.taskId != null) }) {
+            if (plan.tasks.any { it.assignedReviewerId != null && (
+                    it.assignedWorkerId == null || it.assignedReviewerId !in run.workerMemberIds ||
+                        it.assignedReviewerId == it.assignedWorkerId || !it.requiresReview
+                ) }) {
+                return "A project task reviewer must be a distinct member of the immutable worker roster and must be required by the plan."
+            }
+            if (run.planAcceptedAt != null && plan.tasks.any { it.requiresReview && it.assignedReviewerId.isNullOrBlank() }) {
+                return "Every approved task requiring peer review must retain an independent reviewer."
+            }
+            if (plan.tasks.any { it.assignedWorkerId == null && (it.assignmentSource != null || it.assignmentReason != null || it.taskId != null || it.assignedReviewerId != null) }) {
                 return "A plan task cannot carry materialization metadata before the coordinator has assigned a worker."
             }
             if (plan.tasks.any { it.taskId != null && it.taskId != ProjectPlanPolicy.stableTaskId(run.id, it.id) }) {
