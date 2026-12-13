@@ -3,6 +3,7 @@ package ai.antigem.ui.workspace
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -131,6 +132,7 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProjectRunCreateDialog(
     members: List<Member>,
@@ -147,7 +149,7 @@ private fun ProjectRunCreateDialog(
     var workerIds by remember {
         mutableStateOf(eligible.filter { it.id != eligible.firstOrNull()?.id }.take(2).map { it.id }.toSet())
     }
-    var objective by rememberSaveable { mutableStateOf(initialObjective) }
+    var objective by rememberSaveable { mutableStateOf(initialObjective.take(8_000)) }
     var criteriaText by rememberSaveable { mutableStateOf("Build succeeds\nTests pass\nNo regressions in existing features") }
     var mode by rememberSaveable { mutableStateOf(AssignmentMode.AUTOMATIC) }
     var priority by rememberSaveable { mutableStateOf(AssignmentPriority.BALANCED) }
