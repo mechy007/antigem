@@ -1,5 +1,6 @@
 package ai.antigem.data.teams.project
 
+import ai.antigem.domain.model.AgentKind
 import kotlinx.serialization.Serializable
 
 /** User-visible routing modes for a project run. */
@@ -141,9 +142,9 @@ object ProjectRunPolicy {
         if (run.id.isBlank()) return "A project run needs a stable ID."
         if (run.objective.isBlank() || run.objective.length > 8_000) return "The objective must contain 1–8,000 characters."
         if (run.planningMemberId.isBlank()) return "A project run needs exactly one Planning Model."
-        if (run.planningModel.agentId.isBlank()) return "The Planning Model must identify its provider agent."
+        if (!isSupportedWorkerAgent(run.planningModel.agentId)) return "The Planning Model must use a supported remote coding agent."
         if (run.workers.size !in 2..4) return "A project run must have between two and four Working Models."
-        if (run.workers.any { it.memberId.isBlank() || it.agentId.isBlank() }) return "Every Working Model needs a member and provider identity."
+        if (run.workers.any { it.memberId.isBlank() || !isSupportedWorkerAgent(it.agentId) }) return "Every Working Model needs a member and supported remote coding-agent identity."
         val ids = run.workerMemberIds
         if (ids.distinct().size != ids.size) return "A Working Model may appear only once in the roster."
         if (run.planningMemberId in ids) return "The Planning Model is the boss and cannot also be counted as a worker."
@@ -166,9 +167,18 @@ object ProjectRunPolicy {
         if (existing.workers != updated.workers) return "The Working Model roster is immutable; create a new run to change it."
         if (existing.workspaceRef != updated.workspaceRef) return "A project run cannot silently change its workspace."
         if (existing.createdAt != updated.createdAt) return "A project run cannot change its creation timestamp."
+        if (existing.status in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED) && updated.status != existing.status) {
+            return "A terminal project run cannot be reopened; create a new run instead."
+        }
         if (updated.updatedAt < existing.updatedAt) return "A stale project-run snapshot cannot overwrite newer state."
         return null
     }
+
+    private fun isSupportedWorkerAgent(agentId: String): Boolean =
+        runCatching { AgentKind.valueOf(agentId) }.getOrNull()?.let { it != AgentKind.LOCAL } == true
+
+    private fun customCategoryCapability(name: String): String =
+        "custom:" + name.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
     fun validateCategories(
         primaryCategory: String?,
@@ -183,8 +193,8 @@ object ProjectRunPolicy {
             return "Unknown primary task category: " + primaryCategory
         }
         if (primaryCategory == TaskCategory.CUSTOM) {
-            if (customCategoryName.isNullOrBlank() || customCategoryName.trim().length > 60) {
-                return "A custom primary category needs a name of 1–60 characters."
+            if (customCategoryName.isNullOrBlank() || customCategoryName.trim().length > 60 || customCategoryCapability(customCategoryName) == "custom:") {
+                return "A custom primary category needs a name with at least one letter or number, up to 60 characters."
             }
         } else if (!customCategoryName.isNullOrBlank()) {
             return "A custom category name is only valid when the primary category is custom."
@@ -237,9 +247,7 @@ object ProjectRunPolicy {
             add(request.primaryCategory)
             addAll(request.secondaryCategories)
             if (request.primaryCategory == TaskCategory.CUSTOM) {
-                val slug = request.customCategoryName.orEmpty().trim().lowercase()
-                    .replace(Regex("[^a-z0-9]+"), "-").trim('-')
-                add("custom:" + slug)
+                add(customCategoryCapability(request.customCategoryName.orEmpty()))
             }
         }
         val eligible = run.workers.mapNotNull { byId[it.memberId] }.filter { candidate ->
