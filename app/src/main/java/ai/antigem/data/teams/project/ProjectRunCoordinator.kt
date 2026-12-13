@@ -284,7 +284,7 @@ object ProjectRunCoordinator {
                 val reviewerIds = routedPlan.tasks.associate { task ->
                     val existing = TeamCore.db.task(stableIds.getValue(task.id))
                     val reviewer = if (task.requiresReview) {
-                        existing?.reviewer ?: chooseReviewer(routedRun = run.copy(plan = routedPlan), ownerId = task.assignedWorkerId!!, candidates = candidates, required = true)
+                        existing?.reviewer ?: chooseReviewer(run = run.copy(plan = routedPlan), ownerId = task.assignedWorkerId!!, candidates = candidates, required = true)
                     } else null
                     task.id to reviewer
                 }
@@ -360,12 +360,6 @@ object ProjectRunCoordinator {
                 materializedIds.forEach { id -> TeamCore.db.task(id)?.let { TaskEngine.dispatchIfReady(it) } }
                     refreshProgress(run.id)
                     TeamCore.db.projectRun(run.id) ?: accepted
-                } catch (failure: Exception) {
-                    if (TeamCore.db.projectRun(run.id)?.planAcceptedAt == null) {
-                        materialized.forEach { TeamCore.db.deleteTask(it.id) }
-                    }
-                    throw failure
-                }
             })
         } catch (cancelled: CancellationException) {
             throw cancelled
