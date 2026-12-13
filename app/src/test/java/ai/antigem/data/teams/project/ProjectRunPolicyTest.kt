@@ -48,6 +48,20 @@ class ProjectRunPolicyTest {
         qualityScore = quality
     )
 
+    @Test fun projectRunRejectsLocalOrUnknownPlanningAndWorkerAgents() {
+        assertTrue(ProjectRunPolicy.validateRun(
+            run().copy(planningModel = ProjectModelSnapshot("boss", "LOCAL"))
+        ) != null)
+        assertTrue(ProjectRunPolicy.validateRun(
+            run().copy(workers = listOf(ProjectModelSnapshot("worker-a", "UNKNOWN"), ProjectModelSnapshot("worker-b", "CODEX")))
+        ) != null)
+    }
+
+    @Test fun terminalProjectRunsCannotBeReopened() {
+        val completed = run().copy(status = ProjectRunStatus.COMPLETED)
+        assertTrue(ProjectRunPolicy.validateUpdate(completed, completed.copy(status = ProjectRunStatus.RUNNING, updatedAt = completed.updatedAt + 1)) != null)
+    }
+
     @Test fun projectRunUpdateCannotSilentlyChangeBossOrWorkers() {
         val original = run()
         assertEquals(null, ProjectRunPolicy.validateUpdate(original, original.copy(updatedAt = original.updatedAt + 1)))
@@ -129,6 +143,7 @@ class ProjectRunPolicyTest {
         assertTrue(ProjectRunPolicy.validateCategories("Code Writing", emptyList()) != null)
         assertTrue(ProjectRunPolicy.validateCategories(TaskCategory.CUSTOM, emptyList()) != null)
         assertEquals(null, ProjectRunPolicy.validateCategories(TaskCategory.CUSTOM, emptyList(), "Game tooling"))
+        assertTrue(ProjectRunPolicy.validateCategories(TaskCategory.CUSTOM, emptyList(), "!!!") != null)
     }
 
     @Test fun automaticAssignmentNeverSelectsOutsideRunRoster() {
