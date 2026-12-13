@@ -622,8 +622,17 @@ fun WorkspaceScreen(
                                         OutlinedButton(
                                             modifier = Modifier.fillMaxWidth(),
                                             onClick = {
-                                                taskTarget = TeamCore.members.value.firstOrNull { it.id == decision.memberId }?.name
-                                                    ?: TeamCore.members.value.firstOrNull { it.id in collaboration.participantIds }?.name.orEmpty()
+                                                val writableLead = TeamCore.teams.value.firstOrNull { team ->
+                                                    team.lead?.let { leadId ->
+                                                        TeamCore.members.value.firstOrNull { it.id == leadId }?.let {
+                                                            Access.rank(it.access) > Access.rank(Access.READ)
+                                                        } == true
+                                                    } == true
+                                                }?.name
+                                                val writableMember = TeamCore.members.value.firstOrNull {
+                                                    Access.rank(it.access) > Access.rank(Access.READ)
+                                                }?.name
+                                                taskTarget = writableLead ?: writableMember.orEmpty()
                                                 taskTitle = "Implement agreed plan"
                                                 taskBrief = decision.text
                                                 taskDoneWhen = L.workspace.main.implementationDoneWhen
