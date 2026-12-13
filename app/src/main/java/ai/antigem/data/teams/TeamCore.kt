@@ -90,7 +90,15 @@ object TeamCore {
             Log.i(TAG, "Rust runtime ready: $rustRuntime")
         }
         // a member's chat on the normal chat screen keeps its persona and tools
-        AgentTeamLinks.claude = { id -> screenSetup(id)?.let { engine.claudeSetup(it) } }
+        AgentTeamLinks.claude = { id ->
+            screenSetup(id)?.let { setup ->
+                if (setup.persona.contains(ai.antigem.data.teams.project.PlanningProviderPolicy.READ_ONLY_PERSONA_MARKER)) {
+                    engine.claudePlanningSetup(setup)
+                } else {
+                    engine.claudeSetup(setup)
+                }
+            }
+        }
         AgentTeamLinks.codex = { id -> screenSetup(id)?.let { engine.codexSetup(it) } }
         attached = true
         scope.launch {
