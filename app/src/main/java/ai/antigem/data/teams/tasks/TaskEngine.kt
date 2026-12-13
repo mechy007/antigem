@@ -190,6 +190,7 @@ object TaskEngine {
             c.db.task(stableId)?.let { existing ->
                 require(
                     existing.projectRunId == effectiveProjectRunId &&
+                    existing.status == TaskStatus.TODO &&
                     existing.requester == "user" &&
                     existing.requesterSession == null &&
                     existing.parent == null &&
@@ -257,6 +258,7 @@ object TaskEngine {
     fun dispatchIfReady(t0: TeamTask) {
         val t = c.db.task(t0.id) ?: return
         if (t.status != TaskStatus.TODO) return
+        if (t.projectRunId != null && c.db.projectRun(t.projectRunId)?.planAcceptedAt == null) return
         val needs = t.needs.mapNotNull { c.db.task(it) }
         if (needs.any { !it.settled }) return
         if (needs.any { it.status != TaskStatus.DONE }) {
