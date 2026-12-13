@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class ProjectRunPolicyTest {
     private fun run(
@@ -46,6 +49,14 @@ class ProjectRunPolicyTest {
         qualityScore = quality
     )
 
+    @Test fun projectRunSnapshotRoundTripsWithoutChangingTheRoster() {
+        val original = run(mode = AssignmentMode.HYBRID, priority = AssignmentPriority.QUALITY)
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString<ProjectRun>(json.encodeToString(ProjectRun.serializer(), original))
+        assertEquals(original, decoded)
+        assertEquals("boss", decoded.planningMemberId)
+        assertEquals(listOf("worker-a", "worker-b"), decoded.workerMemberIds)
+    }
     @Test fun runRequiresOneBossAndTwoToFourDistinctWorkers() {
         assertEquals(null, ProjectRunPolicy.validateRun(run()))
         assertTrue(ProjectRunPolicy.validateRun(run(workers = listOf("worker-a"))) != null)
@@ -120,7 +131,7 @@ class ProjectRunPolicyTest {
             AssignmentRequest(primaryCategory = TaskCategory.CODING, selectedWorkerId = "worker-a"),
             listOf(candidate("worker-a", healthy = false), candidate("worker-b"))
         ) as AssignmentDecision.Blocked
-        assertFalse((blocked.reason).contains("reassigned", ignoreCase = true))
+        assertEquals("manual_worker_unavailable", blocked.code)
 
         val fallback = ProjectRunPolicy.assign(
             run(mode = AssignmentMode.MANUAL),
