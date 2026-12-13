@@ -497,7 +497,9 @@ object ProjectPlanPolicy {
             if (task.doneWhen.isBlank() || task.doneWhen.length > 1_000) return "Task '${task.id}' needs an acceptance check of 1–1,000 characters."
             ProjectRunPolicy.validateCategories(task.primaryCategory, task.secondaryCategories, task.customCategoryName)
                 ?.let { return "Task '${task.id}': $it" }
-            if (task.primaryCategory == TaskCategory.DEPLOYMENT_RELEASE) {
+            if (task.primaryCategory == TaskCategory.DEPLOYMENT_RELEASE ||
+                TaskCategory.DEPLOYMENT_RELEASE in task.secondaryCategories
+            ) {
                 return "Deployment/release tasks require a separate explicit release workflow and cannot be dispatched by a project plan."
             }
             if (task.dependencies.size > MAX_TASKS || task.dependencies.distinct().size != task.dependencies.size) {
