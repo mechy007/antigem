@@ -11597,7 +11597,14 @@
     "workspace.main.taskFailed": "The task could not be created.",
     "workspace.main.noAgentChatReady": "No agent chat is ready. Open Chat and select an available agent first.",
     "workspace.main.readOnlyPrompt": "This conversation is read-only. Open a writable chat to send a task.",
-    "workspace.main.taskResult": "Task"
+    "workspace.main.taskResult": "Task",
+    "workspace.main.file": "File",
+    "workspace.main.pleaseReviewAttachments": "Please review the attached files.",
+    "workspace.main.usesCurrentProviderSession": "Uses your current provider session and AntiGem's normal attachment handling.",
+    "workspace.main.noNotesYet": "No notes yet. Create a note to keep decisions, prompts and project context beside your agents.",
+    "workspace.main.noneConfigured": "none configured",
+    "workspace.main.availableTeams": "Available teams: {teams}",
+    "workspace.main.taskAccepted": "Task #{number} accepted by the Teams task engine."
   },
   "notes": {
     "settings.language.aiOff": "Segmented button: the agent picks its reply language",
