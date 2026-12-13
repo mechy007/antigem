@@ -4,7 +4,7 @@ import ai.antigem.domain.model.AgentKind
 
 /**
  * Providers that AntiGem can place in a genuinely execution-isolated Planning Model session.
- * Read-only file/search and web inspection are allowed; write, shell, task-dispatch, and team MCP tools are not.
+ * Read-only project file/search inspection is allowed; write, shell, task-dispatch, and team MCP tools are not.
  *
  * Keep this allowlist conservative. A provider may be added only when EngineRunner can
  * enforce the no-execution-tools boundary per session, without relying on prompt instructions.
