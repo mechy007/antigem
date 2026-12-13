@@ -521,7 +521,14 @@ object TeamCore {
         return setupFor(m, s.id, MemberHealth.check(vm, m))
     }
 
-    internal fun setupFor(m: Member, sessionId: String, h: MemberHealth.Status, work: Boolean = false): EngineRunner.Setup {
+    internal fun setupFor(
+        m: Member,
+        sessionId: String,
+        h: MemberHealth.Status,
+        work: Boolean = false,
+        modelOverride: String? = null,
+        effortOverride: String? = null
+    ): EngineRunner.Setup {
         val shared = engine.sharedTools(m.agentKind)
         val token = TeamSecret.token(sessionId)
         val persona = Persona.build(Persona.Input(
@@ -539,10 +546,12 @@ object TeamCore {
             stats = _members.value.filter { it.id != m.id }.mapNotNull { o -> ai.antigem.data.teams.growth.Growth.statsLine(m.id, o.id)?.let { o.id to it } }.toMap()
         ))
         val choice = if (work) m.workChoice else m.talk
+        val selectedModel = modelOverride?.takeIf { it.isNotBlank() } ?: h.model.ifBlank { choice.model }
+        val selectedEffort = effortOverride ?: h.effort.ifBlank { choice.effort }
         return EngineRunner.Setup(
-            key = Persona.hash(persona, m.access, h.model, h.effort.ifBlank { choice.effort }),
+            key = Persona.hash(persona, m.access, selectedModel, selectedEffort),
             sessionId = sessionId, persona = persona, token = token, access = m.access,
-            folder = m.folder, model = h.model.ifBlank { choice.model }, effort = h.effort.ifBlank { choice.effort },
+            folder = m.folder, model = selectedModel, effort = selectedEffort,
             title = "◆ ${m.name}"
         )
     }
