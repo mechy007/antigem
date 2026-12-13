@@ -172,7 +172,7 @@ object ProjectRunCoordinator {
     suspend fun approvePlan(
         runId: String,
         userAssignments: Map<String, String?> = emptyMap(),
-        fallbackTaskIds: Set<String> = emptySet(),
+        fallbackTaskIds: Set<String>? = null,
         reviewTaskIds: Set<String>? = null
     ): Result<ProjectRun> {
         return try {
@@ -191,14 +191,14 @@ object ProjectRunCoordinator {
                 }
                 val planTaskIds = initialPlan.tasks.map { it.id }.toSet()
                 require(userAssignments.keys.all { it in planTaskIds }) { "A worker selection references an unknown plan task." }
-                require(fallbackTaskIds.all { it in planTaskIds }) { "A fallback permission references an unknown plan task." }
+                require(fallbackTaskIds == null || fallbackTaskIds.all { it in planTaskIds }) { "A fallback permission references an unknown plan task." }
                 require(reviewTaskIds == null || reviewTaskIds.all { it in planTaskIds }) {
                     "A peer-review choice references an unknown plan task."
                 }
 
                 val assignedPlan = initialPlan.copy(tasks = initialPlan.tasks.map { task ->
                     val selected = userAssignments[task.id]?.takeIf { it.isNotBlank() } ?: task.selectedWorkerId
-                    val fallbackAllowed = task.id in fallbackTaskIds || task.fallbackAllowed
+                    val fallbackAllowed = fallbackTaskIds?.let { task.id in it } ?: task.fallbackAllowed
                     val requiresReview = reviewTaskIds?.let { task.id in it } ?: task.requiresReview
                     if (task.assignedWorkerId != null && (
                             selected != task.selectedWorkerId ||
@@ -347,7 +347,8 @@ object ProjectRunCoordinator {
                 ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED
             )
         ) return
-        val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = ProjectPlanPolicy.MAX_TASKS + 2)
+        val maxTasks = ProjectPlanPolicy.MAX_TASKS * TaskEngine.MAX_TASKS_PER_ROOT + 1
+        val tasks = TeamCore.db.tasks("projectRunId = ?", arrayOf(runId), limit = maxTasks)
         if (tasks.isEmpty()) return
         val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
         val nextStatus = when {
