@@ -178,3 +178,27 @@ Implement in small reviewable stages:
 6. Integration tests, Android build, and device validation.
 
 This specification does not authorize changing the default `standalone` branch, altering signing/application identity, silently adding paid dependencies, or automatically merging/deploying changes.
+
+## 11. Code review provider: CodeRabbit first
+
+CodeRabbit is AntiGem's preferred external automated code-review service when it is installed and authorized for the repository. It should be the first-choice automated review integration for pull requests and supported incremental reviews, while AntiGem's Planning Model remains responsible for orchestrating the overall engineering workflow.
+
+- Preserve and maintain the repository's `.coderabbit.yaml` configuration. Configure reviews for draft pull requests and incremental updates where supported by the installed CodeRabbit product and repository settings.
+- Treat CodeRabbit as a specialist reviewer, not as the Planning Model, a worker that owns implementation, or an authority that can approve risky actions.
+- After a worker creates or updates a branch/PR, AntiGem should request or await CodeRabbit's review through the supported GitHub App workflow, then collect the review summary and findings when available.
+- The Planning Model assigns relevant findings to Working Models for reproduction, investigation, and fixes. A worker must validate each actionable finding against the actual diff, source, and tests; do not blindly apply suggestions.
+- For each finding, record its disposition: confirmed and fixed, confirmed but deferred, not reproducible, incorrect/false positive, or needs user decision. Preserve links and evidence where available.
+- After fixes, run the appropriate tests and obtain a fresh CodeRabbit review of the updated diff when supported. Also use AntiGem's own verification and reviewer agents; CodeRabbit does not replace tests, security checks, or project-level acceptance review.
+- Display CodeRabbit's identity separately from AntiGem agents, including review status, timestamp, findings, and whether the review is pending, unavailable, or completed.
+- Do not claim CodeRabbit reviewed a change unless a real review result is present. If the GitHub App is not installed, the repository is not enabled, permissions are missing, or review quota/service is unavailable, report that explicitly and continue only with the other configured checks.
+- CodeRabbit approval never authorizes merging, pushing, releasing, deploying, or other outward/high-risk actions. Existing user approval gates remain in force.
+- Keep the integration optional and transparent: no hidden paid plan, subscription, API key, or service dependency may be introduced. The user must enable and authorize CodeRabbit separately in GitHub/CodeRabbit.
+
+### Code-review acceptance criteria
+
+- The repository CodeRabbit configuration is retained and validated against current supported configuration options.
+- A PR review state can distinguish not configured, pending, completed, failed/unavailable, and stale-after-new-commits.
+- Findings are linked to the exact reviewed commit/diff where possible.
+- The Planning Model can route findings to workers and track their disposition and verification.
+- New commits invalidate or mark older review results as stale.
+- No automated review result can bypass AntiGem's own tests, execution policy, or user approval requirements.
