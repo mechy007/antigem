@@ -24,7 +24,7 @@ The review screen shows the plan summary, risks, every task, its acceptance chec
 
 Fallback is disabled unless the user explicitly enables it for a selected/locked task. A locked worker is never silently replaced. Independent peer review is a per-task user choice; when required, AntiGem needs a different eligible Claude/OpenCode worker with at least read access.
 
-Worker provider/model/effort identity comes from the immutable project snapshot. The current implementation uses a generalist capability profile by default (built-in categories plus custom categories); it does not infer skill from a model name. Additional task capabilities can narrow routing when the worker profile is configured accordingly.
+Worker provider/model/effort identity comes from the immutable project snapshot. The current implementation uses a generalist capability profile by default (built-in categories plus custom categories); it does not infer skill from a model name. This default is visible in the worker picker. A future capability-profile editor can narrow it per worker.
 
 ## Crash-safe materialization and dispatch
 
