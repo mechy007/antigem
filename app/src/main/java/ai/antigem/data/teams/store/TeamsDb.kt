@@ -297,6 +297,13 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     fun task(id: String): ai.antigem.data.teams.TeamTask? =
         readableDatabase.query("tasks", null, "id = ?", arrayOf(id), null, null, null).use { c -> if (c.moveToNext()) taskOf(c) else null }
 
+    /** Removes an un-dispatched task during an atomic project-plan materialization rollback. */
+    fun deleteTask(id: String) {
+        writableDatabase.delete("letters", "taskId = ?", arrayOf(id))
+        writableDatabase.delete("activity", "taskId = ?", arrayOf(id))
+        writableDatabase.delete("tasks", "id = ?", arrayOf(id))
+    }
+
     fun taskByNum(num: Int): ai.antigem.data.teams.TeamTask? =
         readableDatabase.query("tasks", null, "num = ?", arrayOf(num.toString()), null, null, null).use { c -> if (c.moveToNext()) taskOf(c) else null }
 
