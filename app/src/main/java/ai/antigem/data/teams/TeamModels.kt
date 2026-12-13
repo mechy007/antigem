@@ -208,7 +208,9 @@ data class TeamSession(
     val freshCount: Int = 0,
     val archived: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val lastTurnAt: Long = 0
+    val lastTurnAt: Long = 0,
+    /** A provider-enforced no-execution session; persisted so opening it cannot restore worker tools. */
+    val readOnlyRole: String? = null
 )
 
 /** Chat kinds of Teams' own transcripts (DMs are native chats, see [TeamSession]). */
