@@ -115,12 +115,20 @@ object TaskTurns {
                     c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
                 }
             } else {
-                if (existing.readOnlyRole != desiredReadOnlyRole) {
-                    // A legacy task chat may have been opened with normal worker tools. Stop that process and
-                    // reattach with the correct policy before any more task/review text is sent.
+                if (existing.readOnlyRole != desiredReadOnlyRole || readOnlyProjectReview) {
+                    // Never trust a cached live backend for a project review: a chat-screen attach may
+                    // have populated it under worker policy even if the persisted role now says "review".
                     c.live.remove(sid)?.let { previous ->
-                        runCatching { previous.stop() }
-                        previous.release()
+                        try {
+                            previous.stop()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            previous.release()
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // The old process is best-effort cleanup; it is never reused for a review.
+                        } finally {
+                            previous.release()
+                        }
                     }
                     if (readOnlyProjectReview) {
                         c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
@@ -165,6 +173,7 @@ object TaskTurns {
     private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>) {
         var t = c.db.task(t0.id) ?: return
         if (t.settled || t.owner != m.id) return
+        val claimedAssignmentRevision = t.assignmentUpdatedAt
         if (TaskEngine.turnsInRoot(t.rootId) >= TaskEngine.MAX_TURNS_PER_ROOT) {
             TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
             return
@@ -180,10 +189,15 @@ object TaskTurns {
         }
         val row = context.row
         val session = context.session
-        t = t.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = t.attempts + 1, startedAt = t.startedAt ?: System.currentTimeMillis(),
+        val currentClaim = c.db.task(t.id) ?: return
+        if (currentClaim.owner != m.id || currentClaim.assignmentUpdatedAt != claimedAssignmentRevision || currentClaim.settled) {
+            TaskEngine.refreshCards(currentClaim)
+            return
+        }
+        t = currentClaim.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = currentClaim.attempts + 1, startedAt = currentClaim.startedAt ?: System.currentTimeMillis(),
             note = "${m.name} is working on it")
         TaskEngine.update(t)
-        val first = t.attempts == 1
+        val first = row.lastTurnAt == 0L
         val notes = buildString {
             if (row.setupHash.isBlank()) {
                 appendLine("Your identity and rules (keep them for this whole chat):")
@@ -224,7 +238,12 @@ object TaskTurns {
         val evidence = evidenceOf(msgs)
         c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
             lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
-        t = c.db.task(t.id) ?: return
+        val latestClaim = c.db.task(t.id) ?: return
+        if (latestClaim.owner != m.id || latestClaim.assignmentUpdatedAt != claimedAssignmentRevision) {
+            TaskEngine.refreshCards(latestClaim)
+            return
+        }
+        t = latestClaim
         if (evidence.isNotBlank()) t = t.copy(evidence = evidence)
         c.db.putTask(t)
         c.db.addLife(m.id, "task #${t.num} \"${t.title.take(40)}\"", "status ${TaskEngine.statusWord(t.status)}" +
