@@ -287,7 +287,8 @@ object ProjectRunCoordinator {
                     val (decision, workerId) = decisions.getValue(task.id)
                     task.copy(
                         assignedWorkerId = workerId,
-                        assignedReviewerId = null,
+                        // Preserve an already committed reviewer choice across crash recovery.
+                        assignedReviewerId = task.assignedReviewerId,
                         assignmentSource = decision.source,
                         assignmentReason = decision.reason
                     )
@@ -298,7 +299,14 @@ object ProjectRunCoordinator {
                 val reviewerIds = routedPlan.tasks.associate { task ->
                     val existing = TeamCore.db.task(stableIds.getValue(task.id))
                     val reviewer = if (task.requiresReview) {
-                        existing?.reviewer ?: chooseReviewer(run = run.copy(plan = routedPlan), ownerId = task.assignedWorkerId!!, candidates = candidates, required = true)
+                        val persistedReviewer = task.assignedReviewerId
+                        if (persistedReviewer != null && existing?.reviewer != null) {
+                            check(existing.reviewer == persistedReviewer) {
+                                "The staged task reviewer does not match the persisted project-plan routing decision."
+                            }
+                        }
+                        persistedReviewer ?: existing?.reviewer
+                            ?: chooseReviewer(run = run.copy(plan = routedPlan), ownerId = task.assignedWorkerId!!, candidates = candidates, required = true)
                     } else null
                     task.id to reviewer
                 }
@@ -610,6 +618,8 @@ object ProjectRunCoordinator {
                 if (tasks.isEmpty()) return@transaction false
                 val allSettled = tasks.all { it.status in TaskStatus.SETTLED }
                 val nextStatus = when {
+                    allSettled && tasks.all { it.status == TaskStatus.DONE } && run.finalAcceptanceVerdict == "ISSUES" ->
+                        ProjectRunStatus.WAITING_FOR_USER
                     allSettled && tasks.all { it.status == TaskStatus.DONE } -> ProjectRunStatus.VERIFYING
                     allSettled && tasks.all { it.status == TaskStatus.CANCELLED } -> ProjectRunStatus.CANCELLED
                     allSettled -> ProjectRunStatus.FAILED
@@ -753,7 +763,8 @@ object ProjectRunCoordinator {
     private fun recordPlanningFailure(runId: String, message: String) {
         if (!TeamCore.attached) return
         val run = TeamCore.db.projectRun(runId) ?: return
-        if (run.planAcceptedAt != null) return
+        // A proposal already committed to storage remains approvable even if activity logging failed.
+        if (run.planAcceptedAt != null || run.plan != null) return
         val updated = run.copy(
             planningError = message.take(2_000),
             status = ProjectRunStatus.BLOCKED,
