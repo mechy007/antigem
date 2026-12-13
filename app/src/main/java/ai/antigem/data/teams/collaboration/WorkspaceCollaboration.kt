@@ -42,7 +42,7 @@ import java.util.UUID
 object WorkspaceCollaboration {
     const val MAX_PARTICIPANTS = 4
     const val MAX_ANALYSIS_CHARS = 5_000
-    const val MAX_REVIEW_CHARS = 3_000
+    const val MAX_REVIEW_CHARS = 1_500
 
     @Serializable
     data class AgentResult(
@@ -276,8 +276,8 @@ object WorkspaceCollaboration {
                         completedAt = System.currentTimeMillis(),
                         persistenceWarning = persistenceWarning
                     )
-                    persistSnapshot()
                 }
+                persistSnapshot()
             }
             throw cancelled
         }
@@ -423,7 +423,7 @@ object WorkspaceCollaboration {
         reviews.forEach { result ->
             appendLine()
             appendLine("Peer review — ${result.memberName}:")
-            appendLine(result.text.take(1_500))
+            appendLine(result.text.take(MAX_REVIEW_CHARS))
         }
         appendLine()
         appendLine("Return a unified recommendation, why it wins, the strongest objections, evidence gaps, dependencies, and a staged implementation/verification checklist. Clearly mark what remains unverified.")
