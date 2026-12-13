@@ -95,6 +95,7 @@ object TaskEngine {
         }
         val effectiveProjectRunId = n.projectRunId ?: parent?.projectRunId
         val projectRun = effectiveProjectRunId?.let { c.db.projectRun(it) }
+        val effectiveAssignmentMode = n.assignmentMode ?: parent?.assignmentMode ?: projectRun?.assignmentMode
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
@@ -166,7 +167,6 @@ object TaskEngine {
         }
         ProjectRunPolicy.validateCategories(effectivePrimaryCategory, effectiveSecondaryCategories, effectiveCustomCategoryName)
             ?.let { error("Invalid task categories: $it") }
-        val effectiveAssignmentMode = n.assignmentMode ?: parent?.assignmentMode ?: projectRun?.assignmentMode
         if (effectiveAssignmentMode != null && effectiveAssignmentMode !in ai.antigem.data.teams.project.AssignmentMode.ALL) {
             error("Unknown task assignment mode: $effectiveAssignmentMode")
         }
