@@ -322,10 +322,7 @@ fun WorkspaceScreen(
                                         prompt = ""
                                         onOpenChat()
                                     } else {
-                                        ai.antigem.ui.components.AppToastHelper.showToast(
-                                            L.workspace.main.noAgentChatReady,
-                                            ai.antigem.ui.components.ChatToastType.ERROR
-                                        )
+                                        workspaceError = L.workspace.main.noAgentChatReady
                                     }
                                 }
                             }
