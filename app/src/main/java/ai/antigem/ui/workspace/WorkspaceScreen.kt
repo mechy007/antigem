@@ -85,6 +85,7 @@ import ai.antigem.data.teams.ChatKind
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.Access
 import ai.antigem.data.teams.collaboration.WorkspaceCollaboration
+import ai.antigem.ui.workspace.ProjectRunsSection
 import ai.antigem.data.teams.tasks.TaskEngine
 import ai.antigem.data.workspace.WorkspaceNote
 import ai.antigem.data.workspace.WorkspaceCanvasPosition
@@ -501,6 +502,14 @@ fun WorkspaceScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                ProjectRunsSection(
+                    workspaceRef = currentConversation?.workspaceUri,
+                    initialObjective = prompt,
+                    onError = { workspaceError = it }
+                )
             }
 
             item {
