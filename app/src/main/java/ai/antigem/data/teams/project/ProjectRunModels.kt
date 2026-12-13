@@ -84,6 +84,8 @@ data class ProjectPlanTask(
     val requiresReview: Boolean = true,
     /** Set only by the user in the plan-review UI; never trusted from model output. */
     val selectedWorkerId: String? = null,
+    /** User-authorized fallback for a selected/locked worker only. */
+    val fallbackAllowed: Boolean = false,
     /** Stable AntiGem task ID, assigned by the coordinator after an accepted plan is materialized. */
     val taskId: String? = null
 )
