@@ -99,6 +99,7 @@ object TaskEngine {
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
             val proposedTask = n.projectPlanTaskId?.let { id -> run.plan?.tasks?.singleOrNull { it.id == id } }
             val materializingPlanTask = n.deferDispatch &&
+                run.planAcceptedAt == null &&
                 proposedTask != null &&
                 n.stableId == ProjectPlanPolicy.stableTaskId(run.id, proposedTask.id) &&
                 proposedTask.assignedWorkerId == ownerM.id &&
@@ -107,7 +108,12 @@ object TaskEngine {
                 proposedTask.doneWhen == n.doneWhen?.trim()?.takeIf { it.isNotBlank() } &&
                 proposedTask.primaryCategory == n.primaryCategory &&
                 proposedTask.secondaryCategories == n.secondaryCategories &&
-                proposedTask.customCategoryName == n.customCategoryName
+                proposedTask.customCategoryName == n.customCategoryName &&
+                proposedTask.fallbackAllowed == n.fallbackAllowed &&
+                proposedTask.assignmentSource == n.assignmentSource &&
+                proposedTask.assignmentReason == n.assignmentReason &&
+                n.assignmentMode == run.assignmentMode &&
+                n.assignmentLocked == (run.assignmentMode == AssignmentMode.HYBRID && proposedTask.selectedWorkerId != null)
             if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
                 error("The project plan must be explicitly approved before worker tasks can be created.")
             }
