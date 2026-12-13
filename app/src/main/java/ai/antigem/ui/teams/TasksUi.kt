@@ -195,7 +195,7 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
         val assignable = members.filter { member -> member.id != t.owner && (runWorkers == null || member.id in runWorkers) }
         MemberPickDialog(assignable, onDismiss = { reassign = false }) { m ->
             reassign = false
-            TaskEngine.reassign(t.id, m.id)
+            TaskEngine.reassign(t.id, m.id, actor = "user")
         }
     }
 }
