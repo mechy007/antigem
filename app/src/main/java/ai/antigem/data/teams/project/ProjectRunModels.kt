@@ -95,6 +95,15 @@ data class ProjectPlanTask(
     val taskId: String? = null
 )
 
+/** Final acceptance decision from the same read-only Planning Model; never accepted as a worker/tool action. */
+@Serializable
+data class ProjectAcceptance(
+    val version: Int = 1,
+    val verdict: String,
+    val summary: String,
+    val issues: List<String> = emptyList()
+)
+
 /** Model output and app-side approval metadata persisted together for reliable resume. */
 @Serializable
 data class ProjectPlan(
