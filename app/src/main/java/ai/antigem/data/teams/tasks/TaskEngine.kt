@@ -548,6 +548,9 @@ object TaskEngine {
         return true
     }
 
+    internal fun nextAssignmentRevision(currentRevision: Long?, nowMs: Long): Long =
+        maxOf(nowMs, (currentRevision ?: 0L) + 1L)
+
     internal fun isManualPlaceholderConfirmation(
         assignmentMode: String?, assignmentSource: String?, actor: String,
         currentOwnerId: String, requestedOwnerId: String
@@ -588,7 +591,8 @@ object TaskEngine {
                 fallbackAllowed = if (run != null) false else t.fallbackAllowed,
                 assignmentSource = if (run != null) "user_locked" else t.assignmentSource,
                 assignmentReason = if (run != null) "The user explicitly changed the task owner." else t.assignmentReason,
-                assignmentUpdatedAt = if (t.assignmentMode != null || run != null) now() else null
+                // Always advance, even for legacy non-project tasks and rapid A→B→A changes.
+                assignmentUpdatedAt = nextAssignmentRevision(t.assignmentUpdatedAt, now())
             ).copy(updatedAt = now())
             c.db.putTask(updated)
             if (run != null) {
