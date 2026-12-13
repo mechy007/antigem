@@ -244,6 +244,19 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     // ------------------------------------------------------------------ project runs
 
     /** Store a validated, immutable-roster project-run snapshot. */
+    /** Run a group of Teams storage mutations as one durable SQLite transaction. */
+    fun <T> transaction(block: () -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val result = block()
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun putProjectRun(run: ProjectRun) {
         ai.antigem.data.teams.project.ProjectRunPolicy.validateRun(run)?.let { error(it) }
         projectRun(run.id)?.let { existing ->
