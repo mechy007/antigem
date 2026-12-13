@@ -93,19 +93,32 @@ object TaskTurns {
             return Result.failure(IllegalStateException("The existing task session belongs to a different provider than the project's captured provider."))
         }
         val sid = existing?.id ?: ("s_" + UUID.randomUUID().toString().replace("-", "").take(12))
-        val setup = c.setupFor(
-            sessionMember, sid, h, work = useWorkModel,
-            modelOverride = snapshot?.modelId, effortOverride = snapshot?.effort
-        )
+        val readOnlyProjectReview = snapshot != null && !work
+        val setup = if (readOnlyProjectReview) {
+            c.reviewSetupFor(sessionMember, sid, h)
+        } else {
+            c.setupFor(
+                sessionMember, sid, h, work = useWorkModel,
+                modelOverride = snapshot?.modelId, effortOverride = snapshot?.effort
+            )
+        }
         val projectWorkspace = t.projectRunId?.let { runId -> c.db.projectRun(runId)?.workspaceRef }
         val teamFolder = c.teams.value.firstOrNull { it.id == t.team }?.folder
         val folder = projectWorkspace ?: teamFolder
         val setup2 = if (folder != null) setup.copy(folder = folder) else setup
         return try {
             val session = if (existing == null) {
-                c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
+                if (readOnlyProjectReview) {
+                    c.engine.startReadOnly(sessionMember.agentKind, setup2)
+                } else {
+                    c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
+                }
             } else {
-                c.live[sid] ?: c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                c.live[sid] ?: if (readOnlyProjectReview) {
+                    c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
+                } else {
+                    c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                }
             }
             val row = existing ?: TeamSession(
                 id = sid, memberId = m.id, agent = sessionMember.agentKind, nativeChatId = session.nativeId,
