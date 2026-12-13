@@ -139,6 +139,7 @@ data class ProjectRun(
     val planGeneratedAt: Long? = null,
     val planAcceptedAt: Long? = null,
     val planningError: String? = null,
+    val finalAcceptanceSummary: String? = null,
     val executionStartedAt: Long? = null
 ) {
     val planningMemberId: String get() = planningModel.memberId
