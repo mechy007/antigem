@@ -240,6 +240,9 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     /** Store a validated, immutable-roster project-run snapshot. */
     fun putProjectRun(run: ProjectRun) {
         ai.antigem.data.teams.project.ProjectRunPolicy.validateRun(run)?.let { error(it) }
+        projectRun(run.id)?.let { existing ->
+            ai.antigem.data.teams.project.ProjectRunPolicy.validateUpdate(existing, run)?.let { error(it) }
+        }
         val snapshot = TeamJson.encodeToString(ProjectRun.serializer(), run)
         writableDatabase.insertWithOnConflict("project_runs", null, ContentValues().apply {
             put("id", run.id)
