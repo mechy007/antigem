@@ -322,36 +322,62 @@ object TaskEngine {
     }
 
     /** A reviewer's verdict: only an explicit PASS completes the task; ISSUES returns it to its owner. */
-    fun reviewVerdict(t: TeamTask, reviewer: String, text: String) {
-        if (t.settled) return
+    fun reviewVerdict(
+        t: TeamTask,
+        reviewer: String,
+        text: String,
+        expectedAssignmentRevision: Long? = t.assignmentUpdatedAt
+    ) {
+        val current = c.db.task(t.id) ?: return
+        if (current.status != TaskStatus.REVIEW ||
+            current.reviewer != reviewer ||
+            current.assignmentUpdatedAt != expectedAssignmentRevision
+        ) {
+            refreshCards(current)
+            return
+        }
+        if (current.settled) return
         val normalized = text.trim().trimStart('*', '#', ' ')
         val pass = Regex("^PASS(?:\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
-        ai.antigem.data.teams.growth.Growth.onReview(t, reviewer, pass, text)
+        ai.antigem.data.teams.growth.Growth.onReview(current, reviewer, pass, text)
         when {
             pass -> {
-                update(t.copy(status = TaskStatus.DONE, note = "reviewed by ${nameOf(reviewer)}: pass", doneAt = now()))
-                settle(c.db.task(t.id)!!)
+                update(current.copy(status = TaskStatus.DONE, note = "reviewed by ${nameOf(reviewer)}: pass", doneAt = now()))
+                settle(c.db.task(current.id)!!)
             }
-            t.rework >= MAX_REWORK -> {
+            current.rework >= MAX_REWORK -> {
                 escalateForReviewDecision(
-                    t,
-                    "The reviewer still found issues after $MAX_REWORK repair attempts. The task has NOT been marked complete. Review the findings and decide whether to reassign or accept the remaining issues.\n\n${text.take(1_200)}"
+                    current,
+                    "The reviewer still found issues after $MAX_REWORK repair attempts. The task has NOT been marked complete. Review the findings and decide whether to reassign or accept the remaining issues.\\n\\n${text.take(1_200)}"
                 )
             }
             else -> {
-                update(t.copy(status = TaskStatus.DOING, rework = t.rework + 1, note = "review by ${nameOf(reviewer)} found issues"))
-                c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.owner, kind = "task", taskId = t.id, from = reviewer,
-                    text = "${nameOf(reviewer)} reviewed your work and found issues. Fix them, then finish again:\n$text", priority = 3, rootId = t.rootId))
+                update(current.copy(status = TaskStatus.DOING, rework = current.rework + 1, note = "review by ${nameOf(reviewer)} found issues"))
+                c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = current.owner, kind = "task", taskId = current.id, from = reviewer,
+                    text = "${nameOf(reviewer)} reviewed your work and found issues. Fix them, then finish again:\\n$text", priority = 3, rootId = current.rootId))
                 Scheduler.kick()
             }
         }
     }
 
     /** A failed or unavailable reviewer is never converted into a synthetic PASS. */
-    fun reviewUnavailable(t: TeamTask, reviewer: String, why: String) {
-        if (t.settled) return
+    fun reviewUnavailable(
+        t: TeamTask,
+        reviewer: String,
+        why: String,
+        expectedAssignmentRevision: Long? = t.assignmentUpdatedAt
+    ) {
+        val current = c.db.task(t.id) ?: return
+        if (current.status != TaskStatus.REVIEW ||
+            current.reviewer != reviewer ||
+            current.assignmentUpdatedAt != expectedAssignmentRevision
+        ) {
+            refreshCards(current)
+            return
+        }
+        if (current.settled) return
         escalateForReviewDecision(
-            t,
+            current,
             "The reviewer ${nameOf(reviewer)} could not verify this work (${why.take(300)}). The task has NOT been marked complete. Reassign the reviewer or inspect the evidence before deciding."
         )
     }
