@@ -53,6 +53,8 @@ object WorkspaceStore {
     private val _canvasPositions = MutableStateFlow<Map<String, WorkspaceCanvasPosition>>(emptyMap())
     val canvasPositions: StateFlow<Map<String, WorkspaceCanvasPosition>> = _canvasPositions.asStateFlow()
     private val _ready = MutableStateFlow(false)
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
     private var atomicFile: AtomicFile? = null
     private var workspaceBaseFile: File? = null
 
@@ -77,6 +79,7 @@ object WorkspaceStore {
             null
         } catch (error: Exception) {
             loadFailure = error
+            _loadError.value = error.message ?: "Workspace storage could not be initialized."
             _ready.value = true
             Log.e(TAG, "Could not initialize workspace storage; writes are disabled", error)
             error
@@ -176,12 +179,20 @@ object WorkspaceStore {
                             )
                         }
                     }
+                    require(loaded.map { it.id }.toSet().size == loaded.size) {
+                        "Workspace snapshot contains duplicate note IDs."
+                    }
+                    require(loadedPositions.size == cards.length()) {
+                        "Workspace snapshot contains duplicate canvas card IDs."
+                    }
                     _notes.value = loaded.sortedByDescending { it.updatedAt }
                     _canvasPositions.value = loadedPositions
+                    _loadError.value = null
                 }
             } catch (error: Exception) {
                 // Never turn an unreadable/malformed snapshot into an empty state that can be overwritten.
                 loadFailure = error
+                _loadError.value = error.message ?: "The saved workspace could not be restored. The file was preserved and writes are disabled."
                 Log.e(TAG, "Could not load workspace; preserving the file and disabling writes", error)
             } finally {
                 _ready.value = true
@@ -290,7 +301,7 @@ object WorkspaceStore {
             throw error
         }
         val committed = try {
-            baseFile.readBytes()
+            target.openRead().use { it.readBytes() }
         } catch (error: Exception) {
             throw IOException("Workspace write could not be confirmed.", error)
         }
