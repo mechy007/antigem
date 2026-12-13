@@ -78,7 +78,19 @@ object ProjectRunCoordinator {
                     check(savedRow.place == Place.HELPER && savedRow.memberId == boss.id && savedRow.agent == agent) {
                         "The saved Planning Model session metadata does not match this project run."
                     }
-                    TeamCore.live[sessionId] ?: TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
+                    val needsSecureReattach = savedRow.readOnlyRole != "planning"
+                    if (needsSecureReattach) {
+                        TeamCore.db.putSession(savedRow.copy(readOnlyRole = "planning", setupHash = setup.key))
+                        TeamCore.live.remove(sessionId)?.let { previous ->
+                            runCatching { previous.stop() }
+                            previous.release()
+                        }
+                    }
+                    if (!needsSecureReattach) {
+                        TeamCore.live[sessionId] ?: TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
+                    } else {
+                        TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
+                    }
                 } else {
                     TeamCore.engine.startPlanning(agent, setup).also { created ->
                         TeamCore.db.putSession(
@@ -90,7 +102,8 @@ object ProjectRunCoordinator {
                                 place = Place.HELPER,
                                 title = "Project planner · ${boss.name}",
                                 setupHash = setup.key,
-                                lastLifeSeq = TeamCore.db.lastLifeSeq(boss.id)
+                                lastLifeSeq = TeamCore.db.lastLifeSeq(boss.id),
+                                readOnlyRole = "planning"
                             )
                         )
                         TeamCore.refreshHidden()
@@ -392,8 +405,20 @@ object ProjectRunCoordinator {
                 check(savedRow.place == Place.HELPER && savedRow.memberId == boss.id && savedRow.agent == agent) {
                     "The saved Planning Model session metadata does not match this project run."
                 }
-                val session = TeamCore.live[sessionId]
-                    ?: TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup).also { TeamCore.live[sessionId] = it }
+                val needsSecureReattach = savedRow.readOnlyRole != "planning"
+                if (needsSecureReattach) {
+                    TeamCore.db.putSession(savedRow.copy(readOnlyRole = "planning", setupHash = setup.key))
+                    TeamCore.live.remove(sessionId)?.let { previous ->
+                        runCatching { previous.stop() }
+                        previous.release()
+                    }
+                }
+                val session = if (!needsSecureReattach) {
+                    TeamCore.live[sessionId] ?: TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
+                } else {
+                    TeamCore.engine.attachPlanning(agent, savedRow.nativeChatId, setup)
+                }
+                TeamCore.live[sessionId] = session
 
                 run = run.copy(status = ProjectRunStatus.VERIFYING, planningError = null, updatedAt = now())
                 TeamCore.db.putProjectRun(run)
