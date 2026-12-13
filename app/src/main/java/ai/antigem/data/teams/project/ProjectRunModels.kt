@@ -86,6 +86,10 @@ data class ProjectPlanTask(
     val selectedWorkerId: String? = null,
     /** User-authorized fallback for a selected/locked worker only. */
     val fallbackAllowed: Boolean = false,
+    /** Coordinator-owned routing result persisted before task creation for crash-safe retries. */
+    val assignedWorkerId: String? = null,
+    val assignmentSource: String? = null,
+    val assignmentReason: String? = null,
     /** Stable AntiGem task ID, assigned by the coordinator after an accepted plan is materialized. */
     val taskId: String? = null
 )
@@ -201,6 +205,9 @@ object ProjectRunPolicy {
         }
         run.plan?.let { plan ->
             ProjectPlanPolicy.validate(plan)?.let { return "Invalid project plan: $it" }
+            if (plan.tasks.any { it.assignedWorkerId != null && it.assignedWorkerId !in run.workerMemberIds }) {
+                return "An assigned plan task points outside the project's immutable worker roster."
+            }
         }
         if (run.planAcceptedAt != null && run.plan == null) return "An approved project run must retain its validated plan."
         return null
