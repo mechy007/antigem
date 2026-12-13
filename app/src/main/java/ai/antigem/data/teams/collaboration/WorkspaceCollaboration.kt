@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -113,7 +112,7 @@ object WorkspaceCollaboration {
         }
 
         _state.value = _state.value.copy(phase = "peer_review")
-        val reviews = successfulAnalyses.map { reviewer ->
+        val reviews = successfulAnalyses.mapInParallel { reviewer ->
             asyncResult(reviewer, selected, successfulAnalyses, brief)
         }
         _state.value = _state.value.copy(reviews = reviews)
@@ -197,8 +196,8 @@ object WorkspaceCollaboration {
         }
     }
 
-    private suspend fun <T> List<Member>.mapInParallel(block: suspend (Member) -> T): List<T> =
-        coroutineScope { map { member -> async(Dispatchers.IO) { block(member) } }.awaitAll() }
+    private suspend fun <T, R> List<T>.mapInParallel(block: suspend (T) -> R): List<R> =
+        coroutineScope { map { value -> async(Dispatchers.IO) { block(value) } }.awaitAll() }
 
     private suspend fun finishFailure(message: String): Snapshot {
         _state.value = _state.value.copy(
