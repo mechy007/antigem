@@ -637,7 +637,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
                 place TEXT NOT NULL, chatId TEXT, taskId TEXT, title TEXT, listed INTEGER NOT NULL DEFAULT 0,
                 lastLineSeq INTEGER NOT NULL DEFAULT 0, lastLifeSeq INTEGER NOT NULL DEFAULT 0, setupHash TEXT,
                 contextTokens INTEGER NOT NULL DEFAULT 0, freshFrom TEXT, freshCount INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastTurnAt INTEGER NOT NULL DEFAULT 0, readOnlyRole TEXT)""",
+                archived INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastTurnAt INTEGER NOT NULL DEFAULT 0)""",
             "CREATE INDEX sessions_member ON sessions(memberId)",
             "CREATE UNIQUE INDEX sessions_native ON sessions(nativeChatId)",
             """CREATE TABLE turns (id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, memberId TEXT NOT NULL, startedAt INTEGER NOT NULL,
