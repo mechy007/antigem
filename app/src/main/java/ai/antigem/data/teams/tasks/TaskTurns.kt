@@ -1,6 +1,7 @@
 package ai.antigem.data.teams.tasks
 
 import ai.antigem.data.remote.PromptExpansion
+import ai.antigem.data.teams.Access
 import ai.antigem.data.teams.Letter
 import ai.antigem.data.teams.Member
 import ai.antigem.data.teams.ModelChoice
@@ -69,7 +70,12 @@ object TaskTurns {
             if (agent == AgentKind.LOCAL || snapshot.modelId.isBlank()) {
                 return Result.failure(IllegalStateException("The project's captured provider/model identity is incomplete or unsupported."))
             }
-            m.copy(agent = agent.name, work = ModelChoice(snapshot.modelId, snapshot.effort), backupModels = emptyList())
+            m.copy(
+                agent = agent.name,
+                work = ModelChoice(snapshot.modelId, snapshot.effort),
+                backupModels = emptyList(),
+                access = if (work) m.access else Access.READ
+            )
         }
         val useWorkModel = snapshot != null || work
         val h = TeamTurns.healthy(sessionMember, work = useWorkModel)
