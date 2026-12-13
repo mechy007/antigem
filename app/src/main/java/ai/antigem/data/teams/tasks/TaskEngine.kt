@@ -285,7 +285,7 @@ object TaskEngine {
         val needs = t.needs.mapNotNull { c.db.task(it) }
         if (needs.any { !it.settled }) return
         if (needs.any { it.status != TaskStatus.DONE }) {
-            update(t.copy(status = TaskStatus.FAILED, note = "a task it needed did not get done"))
+            if (!update(t.copy(status = TaskStatus.FAILED, note = "a task it needed did not get done"))) return
             settle(c.db.task(t.id)!!)
             return
         }
@@ -306,19 +306,20 @@ object TaskEngine {
     // ------------------------------------------------------------------ results
 
     /** The owner's turn ended with [summary] (its own words) and the evidence the app saw. */
-    fun ownerFinished(t: TeamTask, summary: String) {
-        if (t.settled) return
+    fun ownerFinished(t: TeamTask, summary: String): Boolean {
+        if (t.settled) return false
         if (t.projectRunId != null && t.reviewer != null && c.member(t.reviewer) == null) {
-            escalateForReviewDecision(t, "The required independent project reviewer is no longer available. The task has NOT been marked complete; choose an eligible reviewer or explicitly resolve this review requirement.")
+            return escalateForReviewDecision(t, "The required independent project reviewer is no longer available. The task has NOT been marked complete; choose an eligible reviewer or explicitly resolve this review requirement.")
         } else if (t.reviewer != null && c.member(t.reviewer) != null) {
-            update(t.copy(status = TaskStatus.REVIEW, result = summary.take(12_000), note = "review by ${nameOf(t.reviewer)}"))
+            if (!update(t.copy(status = TaskStatus.REVIEW, result = summary.take(12_000), note = "review by ${nameOf(t.reviewer)}"))) return false
             c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.reviewer, kind = "review", taskId = t.id, from = "core",
                 text = "Review task #${t.num}.", priority = 3, rootId = t.rootId))
             Scheduler.kick()
         } else {
-            update(t.copy(status = TaskStatus.DONE, result = summary.take(12_000), note = "done", doneAt = now()))
+            if (!update(t.copy(status = TaskStatus.DONE, result = summary.take(12_000), note = "done", doneAt = now()))) return false
             settle(c.db.task(t.id)!!)
         }
+        return true
     }
 
     /** A reviewer's verdict: only an explicit PASS completes the task; ISSUES returns it to its owner. */
@@ -342,7 +343,7 @@ object TaskEngine {
         ai.antigem.data.teams.growth.Growth.onReview(current, reviewer, pass, text)
         when {
             pass -> {
-                update(current.copy(status = TaskStatus.DONE, note = "reviewed by ${nameOf(reviewer)}: pass", doneAt = now()))
+                if (!update(current.copy(status = TaskStatus.DONE, note = "reviewed by ${nameOf(reviewer)}: pass", doneAt = now()))) return
                 settle(c.db.task(current.id)!!)
             }
             current.rework >= MAX_REWORK -> {
@@ -352,7 +353,7 @@ object TaskEngine {
                 )
             }
             else -> {
-                update(current.copy(status = TaskStatus.DOING, rework = current.rework + 1, note = "review by ${nameOf(reviewer)} found issues"))
+                if (!update(current.copy(status = TaskStatus.DOING, rework = current.rework + 1, note = "review by ${nameOf(reviewer)} found issues"))) return
                 c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = current.owner, kind = "task", taskId = current.id, from = reviewer,
                     text = "${nameOf(reviewer)} reviewed your work and found issues. Fix them, then finish again:\\n$text", priority = 3, rootId = current.rootId))
                 Scheduler.kick()
@@ -382,15 +383,15 @@ object TaskEngine {
         )
     }
 
-    private fun escalateForReviewDecision(t: TeamTask, question: String) {
+    private fun escalateForReviewDecision(t: TeamTask, question: String): Boolean {
         val userRequested = t.requester == "user"
         val status = if (userRequested) TaskStatus.NEEDS_YOU else TaskStatus.WAITING
-        update(t.copy(
+        if (!update(t.copy(
             status = status,
             question = question.take(2_000),
             note = "review decision needed; not verified",
             doneAt = null
-        ))
+        ))) return false
         c.db.addActivity(
             "task",
             "Task #${t.num} needs a human review decision; it was not marked complete.",
@@ -424,12 +425,14 @@ object TaskEngine {
             ))
             Scheduler.kick()
         }
+        return true
     }
 
-    fun failed(t: TeamTask, why: String) {
-        if (t.settled) return
-        update(t.copy(status = TaskStatus.FAILED, note = "failed: ${why.take(160)}"))
+    fun failed(t: TeamTask, why: String): Boolean {
+        if (t.settled) return false
+        if (!update(t.copy(status = TaskStatus.FAILED, note = "failed: ${why.take(160)}"))) return false
         settle(c.db.task(t.id)!!)
+        return true
     }
 
     /**
@@ -482,63 +485,67 @@ object TaskEngine {
     // ------------------------------------------------------------------ questions
 
     /** The owner asks its requester (the user: Needs you on the card; a member: a letter where it asked). */
-    fun ask(t0: TeamTask, question: String, blocked: Boolean = false) {
+    fun ask(t0: TeamTask, question: String, blocked: Boolean = false): Boolean {
         val label = if (blocked) "is blocked" else "asks"
         // kept on the task: the reviewer reads the questions and answers too
         val t = t0.copy(qa = qaLine(t0.qa, "${nameOf(t0.owner)} $label: ${question.take(1_000)}"))
         if (t.requester == "user") {
-            update(t.copy(status = TaskStatus.NEEDS_YOU, question = question.take(2_000), note = "${nameOf(t.owner)} $label: ${question.take(100)}"))
+            if (!update(t.copy(status = TaskStatus.NEEDS_YOU, question = question.take(2_000), note = "${nameOf(t.owner)} $label: ${question.take(100)}"))) return false
             t.cardChat?.let { chat ->
                 val text = "${nameOf(t.owner)} $label about #${t.num}: $question\n(Answer on the task: tap its card.)"
                 val seq = c.db.addLine(ChatLine(chatId = chat, speaker = "core", text = text, taskRef = t.id, level = 2))
                 c.db.chat(chat)?.let { ai.antigem.data.teams.attention.TeamNotifier.onCore(it, "Task #${t.num}", text, seq) }
             }
             c.bump()
-            return
+            return true
         }
-        update(t.copy(status = TaskStatus.WAITING, question = question.take(2_000), note = "asked ${nameOf(t.requester)}"))
+        if (!update(t.copy(status = TaskStatus.WAITING, question = question.take(2_000), note = "asked ${nameOf(t.requester)}"))) return false
         val row = t.requesterSession?.let { c.db.session(it) }
         c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.requester, kind = "question", from = "core", priority = 3, rootId = t.rootId,
             text = "${nameOf(t.owner)} $label about task #${t.num} \"${t.title}\": $question\nAnswer with team_task action=answer task=${t.num} answer=…",
             taskId = if (row?.place == Place.TASK) row.taskId else null,
             chatId = if (row?.place == Place.CHAT || row?.place == Place.SIDE) row.chatId else null, replyToSession = row?.id))
         Scheduler.kick()
+        return true
     }
 
-    fun answer(t: TeamTask, answer: String, from: String) {
-        if (t.settled) return
+    fun answer(t: TeamTask, answer: String, from: String): Boolean {
+        if (t.settled) return false
         val who = if (from == "user") "The user answered (their own words)" else "${nameOf(from)} answered"
-        update(t.copy(status = TaskStatus.DOING, question = null, note = "${nameOf(from)} answered", qa = qaLine(t.qa, "$who: ${answer.take(1_000)}")))
+        if (!update(t.copy(status = TaskStatus.DOING, question = null, note = "${nameOf(from)} answered", qa = qaLine(t.qa, "$who: ${answer.take(1_000)}")))) return false
         c.post(Letter(id = "l_" + UUID.randomUUID().toString().take(12), to = t.owner, kind = "answer", taskId = t.id, from = from, priority = 3,
             rootId = t.rootId, text = "${nameOf(from)} answered your question about task #${t.num}: $answer"))
         Scheduler.kick()
+        return true
     }
 
     // ------------------------------------------------------------------ the user's controls
 
-    fun cancel(taskId: String) {
-        val t = c.db.task(taskId) ?: return
-        if (t.settled) return
+    fun cancel(taskId: String): Boolean {
+        val t = c.db.task(taskId) ?: return false
+        if (t.settled) return false
+        if (!update(t.copy(status = TaskStatus.CANCELLED, note = "cancelled"))) return false
         c.db.tasks("parent = ?", arrayOf(t.id)).forEach { cancel(it.id) }
-        update(t.copy(status = TaskStatus.CANCELLED, note = "cancelled"))
         c.db.pendingLetters().filter { it.taskId == t.id }.let { l -> c.db.markDelivered(l.map { it.id }) }
         Scheduler.stopTask(t.owner, t.id)
         settle(c.db.task(t.id)!!)
+        return true
     }
 
-    fun retry(taskId: String) {
+    fun retry(taskId: String): Boolean {
         val t = c.db.task(taskId) ?: return
-        if (t.status != TaskStatus.FAILED && t.status != TaskStatus.CANCELLED) return
+        if (t.status != TaskStatus.FAILED && t.status != TaskStatus.CANCELLED) return false
         val run = t.projectRunId?.let { c.db.projectRun(it) }
         if (t.projectRunId != null && (run?.planAcceptedAt == null ||
                 run.status !in setOf(ProjectRunStatus.RUNNING, ProjectRunStatus.WAITING_FOR_USER, ProjectRunStatus.REVIEW))) {
             c.db.addActivity("task", "Retry blocked for project task #${t.num}: start a new project run because its approved run is terminal or no longer accepting work.", taskId = t.id)
             c.bump()
-            return
+            return false
         }
         failsInRow[t.rootId] = 0
-        update(t.copy(status = TaskStatus.TODO, note = "retry", doneAt = null))
+        if (!update(t.copy(status = TaskStatus.TODO, note = "retry", doneAt = null))) return false
         dispatchIfReady(c.db.task(t.id)!!)
+        return true
     }
 
     internal fun isManualPlaceholderConfirmation(
@@ -615,11 +622,18 @@ object TaskEngine {
 
     // ------------------------------------------------------------------ cards
 
-    fun update(t: TeamTask) {
-        val updated = t.copy(updatedAt = now())
-        c.db.putTask(updated)
+    fun update(t: TeamTask): Boolean {
+        val updated = c.db.transaction {
+            val current = c.db.task(t.id) ?: return@transaction null
+            // A late worker/reviewer snapshot must never overwrite a reassignment or a newer revision.
+            if (current.owner != t.owner || current.assignmentUpdatedAt != t.assignmentUpdatedAt) return@transaction null
+            val next = t.copy(updatedAt = now())
+            c.db.putTask(next)
+            next
+        } ?: return false
         refreshCards(updated)
         updated.projectRunId?.let { ai.antigem.data.teams.project.ProjectRunCoordinator.refreshProgress(it) }
+        return true
     }
 
     /** The card of this task, or of the nearest task above it that has one (children fold into their parent's card). */
