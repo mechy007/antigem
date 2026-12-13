@@ -56,6 +56,8 @@ object TaskEngine {
         val assignmentReason: String? = null,
         /** Stable coordinator key: retries resume the same task instead of creating a duplicate. */
         val stableId: String? = null,
+        /** The validated proposal task this row materializes; used only by the coordinator's deferred batch. */
+        val projectPlanTaskId: String? = null,
         /** Project batches create every task and dependency before any worker letter is enqueued. */
         val deferDispatch: Boolean = false
     )
@@ -95,7 +97,11 @@ object TaskEngine {
         if (effectiveProjectRunId != null) {
             val run = projectRun ?: error("Project run $effectiveProjectRunId was not found or its snapshot could not be read.")
             ProjectRunPolicy.validateRun(run)?.let { error("Invalid project run: $it") }
-            if (run.plan == null || run.planAcceptedAt == null) error("The project plan must be explicitly approved before worker tasks can be created.")
+            val materializingPlanTask = n.deferDispatch && n.stableId?.startsWith("k_project_") == true &&
+                n.projectPlanTaskId != null && run.plan?.tasks?.any { it.id == n.projectPlanTaskId } == true
+            if ((run.plan == null || run.planAcceptedAt == null) && !materializingPlanTask) {
+                error("The project plan must be explicitly approved before worker tasks can be created.")
+            }
             if (run.status !in ProjectRunStatus.ACCEPTS_TASKS) error("This project run is not accepting new tasks in its current state.")
             if (ownerM.id == run.planningMemberId) error("The Planning Model is the boss and cannot also execute a worker task.")
             if (ownerM.id !in run.workerMemberIds) error("The assigned member is not one of this project's configured Working Models.")
@@ -140,7 +146,8 @@ object TaskEngine {
         n.stableId?.let { stableId ->
             require(stableId.matches(Regex("^k_[A-Za-z0-9_-]{8,48}$"))) { "The coordinator supplied an invalid stable task ID." }
             c.db.task(stableId)?.let { existing ->
-                require(existing.projectRunId == effectiveProjectRunId && existing.owner == ownerM.id &&
+                require(existing.projectRunId == effectiveProjectRunId &&
+                    existing.owner in (projectRun?.workerMemberIds ?: emptyList()) &&
                     existing.brief.trim().equals(n.brief.trim(), true)) {
                     "The stable project task ID already belongs to a different task."
                 }
