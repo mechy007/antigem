@@ -5,6 +5,7 @@ import ai.antigem.data.teams.Letter
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.chats.ChatTurns
 import ai.antigem.data.teams.health.MemberHealth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -160,14 +161,28 @@ object Scheduler {
             }
             first.chatId?.let { runningChat[m.id] = it }
             running[m.id] = c.scope.launch {
-                var retryRequested = false
+                val retryTaskIds = linkedSetOf<String>()
                 try {
                     // a DM answer takes the member's lock itself (TeamTurns.answerInDm)
                     val dmAnswer = first.taskId == null && first.chatId == null && c.db.session(first.replyToSession.orEmpty())?.chatId == null
                     when {
                         dmAnswer -> ChatTurns.run(m, batch)
                         first.taskId != null -> lock.withLock {
-                            retryRequested = ai.antigem.data.teams.tasks.TaskTurns.run(m, batch)
+                            // A place batch can contain several independent tasks. Run each task's
+                            // letters separately so processing one cannot consume the others.
+                            batch.filter { it.taskId != null }
+                                .groupBy { it.taskId!! }
+                                .forEach { (taskId, taskLetters) ->
+                                    try {
+                                        if (ai.antigem.data.teams.tasks.TaskTurns.run(m, taskLetters)) {
+                                            retryTaskIds += taskId
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Throwable) {
+                                        Log.w(TAG, "task $taskId turn: ${failure.message}")
+                                    }
+                                }
                         }
                         else -> lock.withLock { ChatTurns.run(m, batch) }
                     }
@@ -177,11 +192,9 @@ object Scheduler {
                     c.db.markDelivered(batch.map { it.id })
                     // Acknowledge the consumed batch first, then enqueue only an explicit owner-turn retry.
                     // An ordinary TODO task with an unavailable model must not spin forever.
-                    if (retryRequested) {
-                        batch.mapNotNull { it.taskId }.distinct().forEach { taskId ->
-                            c.db.task(taskId)?.takeIf { it.status == ai.antigem.data.teams.TaskStatus.TODO }
-                                ?.let { ai.antigem.data.teams.tasks.TaskEngine.dispatchIfReady(it) }
-                        }
+                    retryTaskIds.forEach { taskId ->
+                        c.db.task(taskId)?.takeIf { it.status == ai.antigem.data.teams.TaskStatus.TODO }
+                            ?.let { ai.antigem.data.teams.tasks.TaskEngine.dispatchIfReady(it) }
                     }
                     running.remove(m.id)
                     runningChat.remove(m.id)
