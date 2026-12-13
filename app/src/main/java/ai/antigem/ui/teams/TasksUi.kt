@@ -194,7 +194,11 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
             t.projectRunId == null -> null
             else -> TeamCore.db.projectRun(t.projectRunId)?.workerMemberIds?.toSet().orEmpty()
         }
-        val assignable = members.filter { member -> member.id != t.owner && (runWorkers == null || member.id in runWorkers) }
+        val assignable = members.filter { member ->
+            member.id != t.owner &&
+                member.id != t.reviewer &&
+                (runWorkers == null || member.id in runWorkers)
+        }
         MemberPickDialog(assignable, onDismiss = { reassign = false }) { m ->
             TaskEngine.reassign(t.id, m.id, actor = "user").fold(
                 onSuccess = {
