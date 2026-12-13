@@ -84,6 +84,7 @@ import ai.antigem.data.workspace.WorkspaceNote
 import ai.antigem.data.workspace.WorkspaceCanvasPosition
 import ai.antigem.data.workspace.WorkspaceStore
 import ai.antigem.domain.model.Conversation
+import ai.antigem.i18n.L
 import ai.antigem.ui.chat.ChatViewModel
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
@@ -162,7 +163,7 @@ fun WorkspaceScreen(
         ?.takeIf { it.isNotBlank() }
         ?.let { runCatching { ai.antigem.data.remote.HostFileUri.name(it) }.getOrNull() }
         ?.takeIf { it.isNotBlank() }
-        ?: "No project selected"
+        ?: L.workspace.main.noProjectSelected
     val recentConversations = conversations.take(4)
 
     Scaffold(
@@ -171,7 +172,7 @@ fun WorkspaceScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("AntiGem Workspace", fontWeight = FontWeight.SemiBold)
+                        Text(L.workspace.main.antiGemWorkspace, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = projectLabel,
                             style = MaterialTheme.typography.labelSmall,
@@ -183,10 +184,10 @@ fun WorkspaceScreen(
                 },
                 actions = {
                     IconButton(onClick = onOpenTeams) {
-                        Icon(Icons.Outlined.Groups, contentDescription = "Open Teams")
+                        Icon(Icons.Outlined.Groups, contentDescription = L.workspace.main.openTeams)
                     }
                     IconButton(onClick = onOpenChat) {
-                        Icon(Icons.Outlined.Chat, contentDescription = "Open chat")
+                        Icon(Icons.Outlined.Chat, contentDescription = L.workspace.main.openChat)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -206,7 +207,7 @@ fun WorkspaceScreen(
                 ) {
                     if (attachments.isNotEmpty() || isUploading) {
                         Text(
-                            text = if (isUploading) "Preparing attachments…" else "${attachments.size} attachment(s) ready",
+                            text = if (isUploading) L.workspace.main.preparingAttachments else L.workspace.main.attachmentsReady(attachments.size),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
@@ -224,7 +225,7 @@ fun WorkspaceScreen(
                                         if (attachment.isImage && !attachment.localUri.isNullOrBlank()) {
                                             AsyncImage(
                                                 model = Uri.parse(attachment.localUri),
-                                                contentDescription = "Preview of ${attachment.name}",
+                                                contentDescription = L.workspace.main.previewOf(attachment.name),
                                                 modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
                                                 contentScale = ContentScale.Crop
                                             )
@@ -250,9 +251,9 @@ fun WorkspaceScreen(
                                             val progress = attachmentProgress[attachment.id]
                                             Text(
                                                 when {
-                                                    progress != null -> "Uploading ${(progress * 100).toInt()}%"
-                                                    attachment.isImage -> "Image · ${attachment.mimeType ?: "image"}"
-                                                    attachment.isAudio -> "Audio · ${attachment.mimeType ?: "audio"}"
+                                                    progress != null -> L.workspace.main.uploadingPercent((progress * 100).toInt())
+                                                    attachment.isImage -> L.workspace.main.imageType(attachment.mimeType ?: "image")
+                                                    attachment.isAudio -> L.workspace.main.audioType(attachment.mimeType ?: "audio")
                                                     else -> attachment.mimeType ?: "File"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
@@ -262,7 +263,7 @@ fun WorkspaceScreen(
                                             )
                                         }
                                         IconButton(onClick = { viewModel.removeAttachment(attachment.id) }) {
-                                            Icon(Icons.Outlined.Delete, contentDescription = "Remove ${attachment.name}")
+                                            Icon(Icons.Outlined.Delete, contentDescription = L.workspace.main.removeAttachment(attachment.name))
                                         }
                                     }
                                 }
@@ -271,13 +272,13 @@ fun WorkspaceScreen(
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }) {
-                            Icon(Icons.Outlined.AttachFile, contentDescription = "Attach photos, audio, video or documents")
+                            Icon(Icons.Outlined.AttachFile, contentDescription = L.workspace.main.attachFiles)
                         }
                         OutlinedTextField(
                             value = prompt,
                             onValueChange = { prompt = it },
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("Give your agents a task…") },
+                            placeholder = { Text(L.workspace.main.giveAgentsTask) },
                             minLines = 1,
                             maxLines = 4,
                             shape = RoundedCornerShape(22.dp)
@@ -306,7 +307,7 @@ fun WorkspaceScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Outlined.Send, contentDescription = "Send task to current agent")
+                            Icon(Icons.Outlined.Send, contentDescription = L.workspace.main.sendTaskCurrentAgent)
                         }
                     }
                     Text(
@@ -336,9 +337,9 @@ fun WorkspaceScreen(
                     shape = RoundedCornerShape(24.dp)
                 ) {
                     Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("One place for your work", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(L.workspace.main.onePlaceForWork, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            "Chats, agents, project files, notes and tools live together. Start with one task or continue an existing conversation.",
+                            L.workspace.main.workspaceDescription,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -347,12 +348,12 @@ fun WorkspaceScreen(
                                 Button(modifier = Modifier.weight(1f), onClick = onOpenChat) {
                                     Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open chat", maxLines = 1)
+                                    Text(L.workspace.main.openChat, maxLines = 1)
                                 }
                                 OutlinedButton(modifier = Modifier.weight(1f), onClick = { editNote(null) }) {
                                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("New note", maxLines = 1)
+                                    Text(L.workspace.main.newNote, maxLines = 1)
                                 }
                             }
                             OutlinedButton(
@@ -369,7 +370,7 @@ fun WorkspaceScreen(
                             ) {
                                 Icon(Icons.Outlined.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Delegate task", maxLines = 1)
+                                Text(L.workspace.main.delegateTask, maxLines = 1)
                             }
                         }
                     }
@@ -379,9 +380,9 @@ fun WorkspaceScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Project canvas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(L.workspace.main.projectCanvas, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
-                        Text("Drag card headers · swipe sideways", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(L.workspace.main.dragCanvasHelp, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(
                         modifier = Modifier
@@ -397,8 +398,8 @@ fun WorkspaceScreen(
                         ) {
                             CanvasCard(
                                 id = "chat",
-                                title = "Chat workspace",
-                                subtitle = "Current provider session",
+                                title = L.workspace.main.chatWorkspace,
+                                subtitle = L.workspace.main.currentProviderSession,
                                 position = canvasPositions["chat"] ?: WorkspaceCanvasPosition("chat", 16, 16),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
                                 onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
@@ -408,18 +409,18 @@ fun WorkspaceScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                TextButton(onClick = onOpenChat) { Text("Open chat") }
+                                TextButton(onClick = onOpenChat) { Text(L.workspace.main.openChat) }
                             }
                             CanvasCard(
                                 id = "team",
-                                title = "AI team",
-                                subtitle = "${members.size} members · ${teams.size} teams",
+                                title = L.workspace.main.aiTeam,
+                                subtitle = L.workspace.main.teamSubtitle(members.size, teams.size),
                                 position = canvasPositions["team"] ?: WorkspaceCanvasPosition("team", 350, 16),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
                                 onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 Text(
-                                    "${members.count { teamWorking[it.id] == true }} working · ${members.count { teamWorking[it.id] != true && !it.paused }} available",
+                                    L.workspace.main.workingAvailable(members.count { teamWorking[it.id] == true }, members.count { teamWorking[it.id] != true && !it.paused }),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -431,18 +432,18 @@ fun WorkspaceScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                TextButton(onClick = onOpenTeams) { Text("Open Teams") }
+                                TextButton(onClick = onOpenTeams) { Text(L.workspace.main.openTeamsButton) }
                             }
                             CanvasCard(
                                 id = "recent",
-                                title = "Recent chats",
-                                subtitle = "Pick up where you left off",
+                                title = L.workspace.main.recentConversations,
+                                subtitle = L.workspace.main.pickUpConversations,
                                 position = canvasPositions["recent"] ?: WorkspaceCanvasPosition("recent", 16, 250),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
                                 onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
                             ) {
                                 if (recentConversations.isEmpty()) {
-                                    Text("No conversations yet.", style = MaterialTheme.typography.bodySmall)
+                                    Text(L.workspace.main.noConversations, style = MaterialTheme.typography.bodySmall)
                                 } else {
                                     recentConversations.take(2).forEach { conversation ->
                                         TextButton(
@@ -462,8 +463,8 @@ fun WorkspaceScreen(
                             }
                             CanvasCard(
                                 id = "notes",
-                                title = "Project notes",
-                                subtitle = "${notes.size} saved notes",
+                                title = L.workspace.main.projectNotes,
+                                subtitle = L.workspace.main.savedNotes(notes.size),
                                 position = canvasPositions["notes"] ?: WorkspaceCanvasPosition("notes", 350, 250),
                                 onMove = { WorkspaceStore.saveCanvasPosition(it) },
                                 onMoveFailed = { error -> workspaceError = "Could not save canvas position: ${error.message ?: "storage error"}" }
@@ -475,7 +476,7 @@ fun WorkspaceScreen(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                TextButton(onClick = { editNote(latest) }) { Text(if (latest == null) "Create note" else "Edit latest") }
+                                TextButton(onClick = { editNote(latest) }) { Text(if (latest == null) L.workspace.main.createNote else L.workspace.main.editLatest) }
                             }
                         }
                     }
@@ -484,7 +485,7 @@ fun WorkspaceScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Workspace tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(L.workspace.main.workspaceTools, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -503,21 +504,21 @@ fun WorkspaceScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Your AI team", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(L.workspace.main.yourAiTeam, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onOpenTeams) { Text("Manage") }
+                        TextButton(onClick = onOpenTeams) { Text(L.workspace.main.manage) }
                     }
                     ElevatedCard(shape = RoundedCornerShape(20.dp)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (members.isEmpty()) {
                                 Text(
-                                    "No team members are configured yet. Configure members in Teams to see their live status here.",
+                                    L.workspace.main.noMembersConfigured,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
                                 Text(
-                                    "${members.size} member(s) · ${teams.size} team(s) · ${members.count { teamWorking[it.id] == true }} working",
+                                    L.workspace.main.memberTeamWorking(members.size, teams.size, members.count { teamWorking[it.id] == true }),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -549,7 +550,7 @@ fun WorkspaceScreen(
                                     }
                                 }
                                 if (members.size > 6) {
-                                    Text("And ${members.size - 6} more…", style = MaterialTheme.typography.labelSmall)
+                                    Text(L.workspace.main.andMore(members.size - 6), style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -560,12 +561,12 @@ fun WorkspaceScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Recent conversations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(L.workspace.main.recentConversations, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onOpenChat) { Text("All chats") }
+                        TextButton(onClick = onOpenChat) { Text(L.workspace.main.allChats) }
                     }
                     if (recentConversations.isEmpty()) {
-                        Text("Your recent chats will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(L.workspace.main.recentChatsAppear, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         recentConversations.forEach { conversation ->
                             RecentConversationCard(
@@ -582,12 +583,12 @@ fun WorkspaceScreen(
 
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Workspace notes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(L.workspace.main.workspaceNotes, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { editNote(null) }) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Add")
+                        Text(L.workspace.main.add)
                     }
                 }
             }
@@ -605,7 +606,7 @@ fun WorkspaceScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(note.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 IconButton(onClick = { editNote(note) }) {
-                                    Icon(Icons.Outlined.Edit, contentDescription = "Edit note")
+                                    Icon(Icons.Outlined.Edit, contentDescription = L.workspace.main.editNote)
                                 }
                                 IconButton(onClick = {
                                     scope.launch {
@@ -618,7 +619,7 @@ fun WorkspaceScreen(
                                         }
                                     }
                                 }) {
-                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete note")
+                                    Icon(Icons.Outlined.Delete, contentDescription = L.workspace.main.deleteNote)
                                 }
                             }
                             Text(
@@ -634,7 +635,7 @@ fun WorkspaceScreen(
             }
             item {
                 Text(
-                    "Notes are stored in AntiGem's private app storage. Provider credentials and private-space secrets are not copied into the workspace.",
+                    L.workspace.main.notesPrivateStorage,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -645,18 +646,18 @@ fun WorkspaceScreen(
     if (taskDialogOpen) {
         AlertDialog(
             onDismissRequest = { taskDialogOpen = false },
-            title = { Text("Delegate a task") },
+            title = { Text(L.workspace.main.delegateDialogTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Assign a task to a team or member. The existing AntiGem Teams task engine handles dispatch, dependencies, reviews and failure states.",
+                        L.workspace.main.assignTaskHelp,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = taskTarget,
                         onValueChange = { taskTarget = it },
-                        label = { Text("Team or member") },
+                        label = { Text(L.workspace.main.teamOrMember) },
                         singleLine = true
                     )
                     Text(
@@ -667,20 +668,20 @@ fun WorkspaceScreen(
                     OutlinedTextField(
                         value = taskTitle,
                         onValueChange = { taskTitle = it.take(60) },
-                        label = { Text("Task title") },
+                        label = { Text(L.workspace.main.taskTitle) },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = taskBrief,
                         onValueChange = { taskBrief = it.take(8_000) },
-                        label = { Text("Task brief") },
+                        label = { Text(L.workspace.main.taskBrief) },
                         minLines = 3,
                         maxLines = 6
                     )
                     OutlinedTextField(
                         value = taskDoneWhen,
                         onValueChange = { taskDoneWhen = it.take(1_000) },
-                        label = { Text("Completion conditions (optional)") },
+                        label = { Text(L.workspace.main.completionConditionsOptional) },
                         minLines = 1,
                         maxLines = 3
                     )
@@ -729,7 +730,7 @@ fun WorkspaceScreen(
                 ) { Text("Assign task") }
             },
             dismissButton = {
-                TextButton(onClick = { taskDialogOpen = false }) { Text("Cancel") }
+                TextButton(onClick = { taskDialogOpen = false }) { Text(L.workspace.main.cancel) }
             }
         )
     }
@@ -737,19 +738,19 @@ fun WorkspaceScreen(
     if (noteDialogOpen) {
         AlertDialog(
             onDismissRequest = { noteDialogOpen = false },
-            title = { Text(if (editingNoteId == null) "New workspace note" else "Edit workspace note") },
+            title = { Text(if (editingNoteId == null) L.workspace.main.newWorkspaceNote else L.workspace.main.editWorkspaceNote) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = noteTitle,
                         onValueChange = { noteTitle = it.take(120) },
-                        label = { Text("Title") },
+                        label = { Text(L.workspace.main.title) },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = noteBody,
                         onValueChange = { noteBody = it.take(30_000) },
-                        label = { Text("Note") },
+                        label = { Text(L.workspace.main.note) },
                         minLines = 4,
                         maxLines = 8
                     )
@@ -773,7 +774,7 @@ fun WorkspaceScreen(
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { noteDialogOpen = false }) { Text("Cancel") }
+                TextButton(onClick = { noteDialogOpen = false }) { Text(L.workspace.main.cancel) }
             }
         )
     }
@@ -852,7 +853,7 @@ private fun CanvasCard(
                     Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text("Drag", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(L.workspace.main.dragCard, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             content()
         }
@@ -909,7 +910,7 @@ private fun RecentConversationCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text("Open", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(L.workspace.main.open, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
