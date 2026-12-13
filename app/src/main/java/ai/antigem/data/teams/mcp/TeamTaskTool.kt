@@ -69,7 +69,7 @@ object TeamTaskTool {
                 val lead = c.teams.value.any { it.id == t.team && it.lead == me.id }
                 if (t.requester != me.id && !lead) return TeamTools.refuse("Only who gave task #${t.num} (or its team's lead) can change it.")
                 if (a.optString("action") == "cancel") { TaskEngine.cancel(t.id); TeamTools.text("Task #${t.num} cancelled.") }
-                else TaskEngine.reassign(t.id, a.optString("to")).fold({ TeamTools.text("Task #${t.num} given to ${a.optString("to")}.") },
+                else TaskEngine.reassign(t.id, a.optString("to"), actor = me.id).fold({ TeamTools.text("Task #${t.num} given to ${a.optString("to")}.") },
                     { TeamTools.refuse(it.message ?: "Could not reassign.") })
             }
             "list" -> {
