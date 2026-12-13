@@ -54,6 +54,7 @@ object ProjectRunCoordinator {
                     ?: error("The captured Planning Model provider is not supported.")
                 PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
                 val currentBoss = TeamCore.member(snapshot.memberId) ?: error("The Planning Model member is no longer available.")
+                check(!TeamCore.isPaused(currentBoss)) { "The Planning Model is paused in Teams." }
                 val boss = currentBoss.copy(
                     agent = agent.name,
                     talk = ModelChoice(snapshot.modelId, snapshot.effort),
@@ -112,6 +113,7 @@ object ProjectRunCoordinator {
                 TeamCore.live[sessionId] = session
                 val row = TeamCore.db.session(sessionId) ?: error("Could not persist the Planning Model session.")
                 val outcome = TeamCore.memberLocks.getOrPut(boss.id) { Mutex() }.withLock {
+                    check(!TeamCore.isPaused(boss)) { "The Planning Model was paused before its planning turn could start." }
                     TeamCore.turnState[sessionId] = 0L
                     TeamCore.setWorking(boss.id, "planning project · ${run.objective.take(48)}")
                     try {
@@ -383,6 +385,7 @@ object ProjectRunCoordinator {
                 PlanningProviderPolicy.validate(agent.name)?.let { error(it) }
                 val currentBoss = TeamCore.member(snapshot.memberId)
                     ?: error("The Planning Model member is no longer available.")
+                check(!TeamCore.isPaused(currentBoss)) { "The Planning Model is paused in Teams." }
                 val boss = currentBoss.copy(
                     agent = agent.name,
                     talk = ModelChoice(snapshot.modelId, snapshot.effort),
@@ -428,6 +431,7 @@ object ProjectRunCoordinator {
                 TeamCore.bump()
 
                 val outcome = TeamCore.memberLocks.getOrPut(boss.id) { Mutex() }.withLock {
+                    check(!TeamCore.isPaused(boss)) { "The Planning Model was paused before final acceptance could start." }
                     TeamCore.turnState[sessionId] = 0L
                     TeamCore.setWorking(boss.id, "final acceptance · ${run.objective.take(44)}")
                     try {
