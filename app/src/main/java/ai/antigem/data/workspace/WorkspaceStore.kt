@@ -114,8 +114,10 @@ object WorkspaceStore {
                     require(versionValue.isFinite() && versionValue % 1.0 == 0.0) {
                         "Workspace schemaVersion must be an integer."
                     }
+                    require(versionValue >= 1.0 && versionValue <= SCHEMA_VERSION.toDouble()) {
+                        "Unsupported workspace schema: $versionValue"
+                    }
                     val version = versionValue.toInt()
-                    require(version in 1..SCHEMA_VERSION) { "Unsupported workspace schema: $version" }
 
                     // Required fields must be valid. Missing canvasCards remains valid for v1 snapshots.
                     val rawNotes = root.opt("notes")
