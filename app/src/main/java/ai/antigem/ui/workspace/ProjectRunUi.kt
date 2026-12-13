@@ -38,6 +38,7 @@ import ai.antigem.data.teams.project.AssignmentMode
 import ai.antigem.data.teams.project.AssignmentPriority
 import ai.antigem.data.teams.project.ProjectRun
 import ai.antigem.data.teams.project.ProjectRunRepository
+import ai.antigem.data.teams.project.PlanningProviderPolicy
 import ai.antigem.domain.model.AgentKind
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +69,11 @@ fun ProjectRunsSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            OutlinedButton(onClick = { createOpen = true }, enabled = members.count { it.agentKind != AgentKind.LOCAL } >= 3) {
+            OutlinedButton(
+                onClick = { createOpen = true },
+                enabled = members.count { it.agentKind != AgentKind.LOCAL } >= 3 &&
+                    members.any { PlanningProviderPolicy.supports(it.agentKind) }
+            ) {
                 Text("New run")
             }
         }
@@ -144,10 +149,11 @@ private fun ProjectRunCreateDialog(
 ) {
     val scope = rememberCoroutineScope()
     val eligible = remember(members) { members.filter { it.agentKind != AgentKind.LOCAL } }
-    var planningId by rememberSaveable { mutableStateOf(eligible.firstOrNull()?.id.orEmpty()) }
+    val planners = remember(members) { members.filter { PlanningProviderPolicy.supports(it.agentKind) } }
+    var planningId by rememberSaveable { mutableStateOf(planners.firstOrNull()?.id.orEmpty()) }
     var workerCount by rememberSaveable { mutableStateOf("2") }
     var workerIds by remember {
-        mutableStateOf(eligible.filter { it.id != eligible.firstOrNull()?.id }.take(2).map { it.id }.toSet())
+        mutableStateOf(eligible.filter { it.id != planners.firstOrNull()?.id }.take(2).map { it.id }.toSet())
     }
     var objective by rememberSaveable { mutableStateOf(initialObjective.take(8_000)) }
     var criteriaText by rememberSaveable { mutableStateOf("Build succeeds\nTests pass\nNo regressions in existing features") }
@@ -159,9 +165,9 @@ private fun ProjectRunCreateDialog(
 
     val selectionValid = workerIds.size == requiredCount &&
         workerIds.all { id -> eligible.any { it.id == id && it.id != planningId } } &&
-        planningId.isNotBlank()
+        planningId.isNotBlank() && planners.any { it.id == planningId }
     val canSave = !saving && objective.isNotBlank() && objective.length <= 8_000 &&
-        selectionValid && eligible.any { it.id == planningId } && eligible.size >= requiredCount + 1
+        selectionValid && eligible.size >= requiredCount + 1
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -193,7 +199,7 @@ private fun ProjectRunCreateDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    eligible.forEach { member ->
+                    planners.forEach { member ->
                         FilterChip(
                             selected = planningId == member.id,
                             onClick = {
@@ -205,6 +211,13 @@ private fun ProjectRunCreateDialog(
                             label = { Text(member.name + " · " + member.agentKind.name) }
                         )
                     }
+                }
+                if (planners.isEmpty()) {
+                    Text(
+                        "No eligible Planning Model provider is available. Enable or configure Claude or OpenCode in Teams first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
                 Text("Working Model count", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
