@@ -1,7 +1,6 @@
 package ai.antigem.data.teams.project
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.serialization.decodeFromString
