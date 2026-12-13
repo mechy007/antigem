@@ -143,8 +143,11 @@ object ProjectRunPolicy {
         if (run.objective.isBlank() || run.objective.length > 8_000) return "The objective must contain 1–8,000 characters."
         if (run.planningMemberId.isBlank()) return "A project run needs exactly one Planning Model."
         if (!isSupportedWorkerAgent(run.planningModel.agentId)) return "The Planning Model must use a supported remote coding agent."
+        if (run.planningModel.modelId.isBlank()) return "Choose an explicit Planning Model model so the run can preserve its exact provider/model identity."
         if (run.workers.size !in 2..4) return "A project run must have between two and four Working Models."
-        if (run.workers.any { it.memberId.isBlank() || !isSupportedWorkerAgent(it.agentId) }) return "Every Working Model needs a member and supported remote coding-agent identity."
+        if (run.workers.any { it.memberId.isBlank() || !isSupportedWorkerAgent(it.agentId) || it.modelId.isBlank() }) {
+            return "Every Working Model needs a member, supported remote coding-agent identity, and an explicit model."
+        }
         val ids = run.workerMemberIds
         if (ids.distinct().size != ids.size) return "A Working Model may appear only once in the roster."
         if (run.planningMemberId in ids) return "The Planning Model is the boss and cannot also be counted as a worker."
@@ -245,11 +248,12 @@ object ProjectRunPolicy {
         // Categories are required capabilities, not decorative labels. Custom categories use a stable custom:<slug> capability.
         val requiredCapabilities = buildSet {
             addAll(request.requiredCapabilities)
-            add(request.primaryCategory)
-            addAll(request.secondaryCategories)
             if (request.primaryCategory == TaskCategory.CUSTOM) {
                 add(customCategoryCapability(request.customCategoryName.orEmpty()))
+            } else {
+                add(request.primaryCategory)
             }
+            addAll(request.secondaryCategories)
         }
         val eligible = run.workers.mapNotNull { byId[it.memberId] }.filter { candidate ->
             candidate.healthy &&
