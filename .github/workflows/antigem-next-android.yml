@@ -41,10 +41,10 @@ on:
 permissions:
   contents: read
 
-# Versioned group avoids any stale pending entry left by the previous group.
+# Keep one active/pending Android validation per PR/ref; newer commits supersede older runs.
 concurrency:
-  group: antigem-next-android-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
-  cancel-in-progress: false
+  group: antigem-next-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   android-debug:
