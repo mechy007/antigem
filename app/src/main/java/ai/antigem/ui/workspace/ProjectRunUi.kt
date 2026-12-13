@@ -491,7 +491,8 @@ private fun ProjectRunCreateDialog(
                         Column(Modifier.weight(1f)) {
                             Text(member.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                member.agentKind.name + " · " + member.workChoice.model.ifBlank { "default model" },
+                                member.agentKind.name + " · " + member.workChoice.model.ifBlank { "default model" } +
+                                    " · generalist capability profile",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
