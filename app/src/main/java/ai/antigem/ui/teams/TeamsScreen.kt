@@ -246,6 +246,7 @@ private fun TeamsHome(
         Box(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp)) {
             DropdownMenu(expanded = newMenu, onDismissRequest = { newMenu = false }) {
                 DropdownMenuItem(text = { Text(L.teams.screen.newMember) }, onClick = { newMenu = false; onNewMember() })
+                DropdownMenuItem(text = { Text("Project runs") }, onClick = { newMenu = false; onProjectRuns() })
                 DropdownMenuItem(text = { Text(L.teams.screen.fromATemplate) }, onClick = { newMenu = false; onPlan(null) })
                 if (members.isNotEmpty()) {
                     DropdownMenuItem(text = { Text(L.teams.screen.newTeam) }, onClick = { newMenu = false; newTeam = true })
