@@ -108,6 +108,12 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         if (oldVersion < 9) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN readOnlyRole TEXT")
         }
+        // v10: attribute every Teams turn to its project run/task when applicable; legacy rows remain unassigned.
+        if (oldVersion < 10) {
+            db.execSQL("ALTER TABLE usage ADD COLUMN projectRunId TEXT")
+            db.execSQL("ALTER TABLE usage ADD COLUMN taskId TEXT")
+            db.execSQL("CREATE INDEX usage_project_run ON usage(projectRunId, at)")
+        }
     }
 
     // ------------------------------------------------------------------ sessions
@@ -501,21 +507,26 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         tokensCacheCreation: Long = 0,
         tokensReasoning: Long = 0,
         tokensTotal: Long = 0,
-        apiCalls: Int = 0
+        apiCalls: Int = 0,
+        projectRunId: String? = null,
+        taskId: String? = null
     ) {
         writableDatabase.insert("usage", null, ContentValues().apply {
             put("turnId", turnId); put("memberId", memberId); put("place", place); put("tokensIn", tokensIn)
             put("tokensOut", tokensOut); put("tokensCached", tokensCached); cost?.let { put("cost", it) }
             put("providerId", providerId); put("modelId", modelId); put("usageSource", usageSource)
             put("tokensCacheCreation", tokensCacheCreation); put("tokensReasoning", tokensReasoning)
-            put("tokensTotal", tokensTotal); put("apiCalls", apiCalls); put("at", System.currentTimeMillis())
+            put("tokensTotal", tokensTotal); put("apiCalls", apiCalls)
+            put("projectRunId", projectRunId); put("taskId", taskId)
+            put("at", System.currentTimeMillis())
         })
     }
 
     /** A source-aware usage rollup. Legacy rows stay in unknownTurns and are excluded from token totals. */
-    fun usageOverview(since: Long = 0, memberId: String? = null): UsageOverview {
+    fun usageOverview(since: Long = 0, memberId: String? = null, projectRunId: String? = null): UsageOverview {
         val memberFilter = if (memberId == null) "" else " AND memberId = ?"
-        val args = if (memberId == null) arrayOf(since.toString()) else arrayOf(since.toString(), memberId)
+        val projectRunFilter = if (projectRunId == null) "" else " AND projectRunId = ?"
+        val args = listOfNotNull(since.toString(), memberId, projectRunId).toTypedArray()
         val sql = """
             SELECT
                 COUNT(*),
@@ -531,7 +542,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
                 SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(cost, 0) ELSE 0 END),
                 SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(apiCalls, 0) ELSE 0 END)
             FROM usage
-            WHERE at >= ?$memberFilter
+            WHERE at >= ?$memberFilter$projectRunFilter
         """.trimIndent()
         return readableDatabase.rawQuery(sql, args).use { c ->
             if (!c.moveToFirst()) return@use UsageOverview()
@@ -653,7 +664,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     private fun Cursor.long(col: String): Long = getLong(getColumnIndexOrThrow(col))
 
     companion object {
-        const val VERSION = 9
+        const val VERSION = 10
 
         val SCHEMA_V1 = listOf(
             """CREATE TABLE chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, memberIds TEXT NOT NULL, hostId TEXT,
