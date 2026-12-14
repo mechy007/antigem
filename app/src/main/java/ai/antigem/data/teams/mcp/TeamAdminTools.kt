@@ -151,13 +151,19 @@ object TeamAdminTools {
             "team_admin_task_do" -> {
                 val t = a.optString("task").removePrefix("#").toIntOrNull()?.let { TeamCore.db.taskByNum(it) } ?: return TeamTools.refuse("No task")
                 val e = ai.antigem.data.teams.tasks.TaskEngine
-                when (a.optString("action")) {
+                val changed = when (a.optString("action")) {
                     "answer" -> e.answer(t, a.optString("text"), "user")
                     "cancel" -> e.cancel(t.id)
                     "retry" -> e.retry(t.id)
-                    "reassign" -> e.reassign(t.id, a.optString("text")).onFailure { return TeamTools.refuse(it.message ?: "failed") }
+                    "reassign" -> {
+                        e.reassign(t.id, a.optString("text"), "user").fold(
+                            onSuccess = { true },
+                            onFailure = { return TeamTools.refuse(it.message ?: "failed") }
+                        )
+                    }
                     else -> return TeamTools.refuse("action: answer, cancel, retry, reassign")
                 }
+                if (!changed) return TeamTools.refuse("The task changed before this action could be saved. Read its latest status and try again.")
                 TeamTools.text("OK")
             }
             "team_admin_life" -> {

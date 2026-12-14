@@ -90,7 +90,15 @@ object TeamCore {
             Log.i(TAG, "Rust runtime ready: $rustRuntime")
         }
         // a member's chat on the normal chat screen keeps its persona and tools
-        AgentTeamLinks.claude = { id -> screenSetup(id)?.let { engine.claudeSetup(it) } }
+        AgentTeamLinks.claude = { id ->
+            screenSetup(id)?.let { setup ->
+                if (setup.readOnlyRole == "planning" || setup.readOnlyRole == "review") {
+                    engine.claudePlanningSetup(setup)
+                } else {
+                    engine.claudeSetup(setup)
+                }
+            }
+        }
         AgentTeamLinks.codex = { id -> screenSetup(id)?.let { engine.codexSetup(it) } }
         attached = true
         scope.launch {
@@ -198,8 +206,13 @@ object TeamCore {
         memberId: String,
         userWork: Boolean,
         usage: TurnRunner.UsageSummary? = null,
-        providerId: String? = null
+        providerId: String? = null,
+        taskId: String? = null,
+        projectRunId: String? = null
     ) {
+        val task = taskId?.let { db.task(it) }
+        val attributedProjectRunId = projectRunId ?: task?.projectRunId
+            ?: task?.rootId?.let { rootId -> db.task(rootId)?.projectRunId }
         db.addUsage(
             turnId = UUID.randomUUID().toString(),
             memberId = memberId,
@@ -214,7 +227,9 @@ object TeamCore {
             tokensCacheCreation = usage?.cacheCreationTokens ?: 0,
             tokensReasoning = usage?.reasoningTokens ?: 0,
             tokensTotal = usage?.totalTokens ?: 0,
-            apiCalls = usage?.requestCount ?: 0
+            apiCalls = usage?.requestCount ?: 0,
+            projectRunId = attributedProjectRunId,
+            taskId = taskId
         )
         bump()
     }
@@ -222,6 +237,14 @@ object TeamCore {
     /** Team usage overview for the selected time window; unavailable before Teams storage is attached. */
     fun usageOverview(since: Long = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000): TeamsDb.UsageOverview =
         if (attached) db.usageOverview(since) else TeamsDb.UsageOverview()
+
+    /** Source-aware usage for one project run; cached input remains a subset of input tokens. */
+    fun projectRunUsageOverview(
+        projectRunId: String,
+        since: Long = 0L
+    ): TeamsDb.UsageOverview =
+        if (attached) db.usageOverview(since = since, projectRunId = projectRunId)
+        else TeamsDb.UsageOverview()
 
     /** Teams ⋮ → Pause all / Resume all: running turns stop and go back to the mailbox; DMs the user writes still answer. */
     fun setPausedAll(paused: Boolean) {
@@ -343,8 +366,10 @@ object TeamCore {
     suspend fun deleteMember(id: String) {
         val sessions = db.sessions(id, includeArchived = true)
         sessions.forEach { s ->
-            live.remove(s.id)?.let { runCatching { it.release() } }
+            // Removing an OpenCode agent is a durable config + live-reload operation. If it fails,
+            // abort member deletion and keep the member's files/identity so cleanup can be retried.
             if (s.agent == AgentKind.OPENCODE) engine.removeOpenCodeAgent(s.id)
+            live.remove(s.id)?.let { runCatching { it.release() } }
         }
         // its chats stay in their agents, hidden: the gate keeps their ids
         val name = member(id)?.name ?: "A member"
@@ -516,9 +541,64 @@ object TeamCore {
     /** The setup of the member chat [nativeId] for the screen's backends (null: not a member's chat). */
     private fun screenSetup(nativeId: String): EngineRunner.Setup? {
         if (!attached) return null
-        val s = db.sessionByNative(nativeId) ?: return null
-        val m = member(s.memberId) ?: return null
-        return setupFor(m, s.id, MemberHealth.check(vm, m))
+        val session = db.sessionByNative(nativeId) ?: return null
+        val inferredRole = session.readOnlyRole ?: when (session.place) {
+            Place.HELPER -> "planning".takeIf { db.projectRuns().any { run -> run.planningSessionId == session.id } }
+            Place.TASK -> "review".takeIf {
+                session.taskId?.let { id -> db.task(id) }?.let { task ->
+                    task.projectRunId != null && task.reviewer == session.memberId
+                } == true
+            }
+            else -> null
+        }
+        if (inferredRole != null) {
+            // Resolve the isolation contract before looking up the member. A deleted member must
+            // never turn a persisted planner/reviewer transcript into an ordinary executable chat.
+            if (inferredRole !in setOf("planning", "review")) return null
+            if (session.readOnlyRole != inferredRole) db.putSession(session.copy(readOnlyRole = inferredRole))
+            val snapshot = when (inferredRole) {
+                "planning" -> db.projectRuns().firstOrNull { it.planningSessionId == session.id }?.planningModel
+                "review" -> session.taskId?.let { db.task(it) }?.projectRunId?.let { db.projectRun(it) }
+                    ?.workers?.firstOrNull { it.memberId == session.memberId }
+                else -> null
+            }
+            val agent = snapshot?.agentId?.let { id -> runCatching { AgentKind.valueOf(id) }.getOrNull() }
+                ?: session.agent
+            if (!ai.antigem.data.teams.project.PlanningProviderPolicy.supports(agent)) return null
+            val model = snapshot?.modelId?.takeIf { it.isNotBlank() }.orEmpty()
+            val effort = snapshot?.effort.orEmpty()
+            val member = member(session.memberId)
+            if (member == null) {
+                return EngineRunner.Setup(
+                    key = "readonly:${inferredRole}:${session.id}",
+                    sessionId = session.id,
+                    persona = "AntiGem isolated read-only session. No execution, shell, edits, writes, task dispatch, or Team MCP access. ${ai.antigem.data.teams.project.PlanningProviderPolicy.READ_ONLY_PERSONA_MARKER}",
+                    token = "",
+                    access = Access.READ,
+                    folder = null,
+                    model = model,
+                    effort = effort,
+                    title = "Read-only · ${session.title}",
+                    readOnlyRole = inferredRole
+                )
+            }
+            val readOnlyMember = member.copy(
+                agent = agent.name,
+                talk = ModelChoice(model, effort),
+                work = ModelChoice(model, effort),
+                backupModels = emptyList(),
+                access = Access.READ
+            )
+            val health = MemberHealth.Status(ok = true, model = model, effort = effort)
+            val base = if (inferredRole == "review") {
+                reviewSetupFor(readOnlyMember, session.id, health)
+            } else {
+                planningSetupFor(readOnlyMember, session.id, health)
+            }
+            return base.copy(readOnlyRole = inferredRole)
+        }
+        val m = member(session.memberId) ?: return null
+        return setupFor(m, session.id, MemberHealth.check(vm, m))
     }
 
     internal fun setupFor(
@@ -528,7 +608,8 @@ object TeamCore {
         work: Boolean = false,
         modelOverride: String? = null,
         effortOverride: String? = null,
-        planningOnly: Boolean = false
+        planningOnly: Boolean = false,
+        readOnlyRole: String = "planning"
     ): EngineRunner.Setup {
         val shared = engine.sharedTools(m.agentKind)
         val token = TeamSecret.token(sessionId)
@@ -544,6 +625,7 @@ object TeamCore {
             roster = _members.value,
             hasTools = !planningOnly && (!shared || globalAllowed(m.agentKind)),
             hasReadOnlyTools = planningOnly,
+            readOnlyRole = readOnlyRole,
             meToken = if (shared && !planningOnly) token else null,
             stats = _members.value.filter { it.id != m.id }.mapNotNull { o -> ai.antigem.data.teams.growth.Growth.statsLine(m.id, o.id)?.let { o.id to it } }.toMap()
         ))
@@ -555,7 +637,8 @@ object TeamCore {
             sessionId = sessionId, persona = persona, token = if (planningOnly) "" else token,
             access = if (planningOnly) Access.TALK else m.access,
             folder = m.folder, model = selectedModel, effort = selectedEffort,
-            title = "◆ ${m.name}"
+            title = "◆ ${m.name}",
+            readOnlyRole = if (planningOnly) readOnlyRole else null
         )
     }
 
@@ -565,6 +648,13 @@ object TeamCore {
         sessionId: String,
         health: MemberHealth.Status
     ): EngineRunner.Setup = setupFor(m, sessionId, health, planningOnly = true)
+
+    /** Build an independent project peer-review session with no Team MCP tools or execution access. */
+    internal fun reviewSetupFor(
+        m: Member,
+        sessionId: String,
+        health: MemberHealth.Status
+    ): EngineRunner.Setup = setupFor(m, sessionId, health, work = true, planningOnly = true, readOnlyRole = "review")
 
     internal fun globalAllowed(agent: AgentKind) = files.readCompany().globalTools[agent.name] == "allowed"
 

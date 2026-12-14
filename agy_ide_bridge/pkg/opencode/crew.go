@@ -7,6 +7,7 @@ package opencode
 // Stored in crew.json next to the config; writeConfig merges it. Verified against OpenCode 2.2.7 (2026-11-22).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,15 +60,15 @@ type crewChange struct {
 
 // handleCrew: GET the stored crew agents and servers; POST a crewChange (the config is rewritten and reloaded).
 func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
-	m.provMu.Lock()
-	doc, err := m.loadCrew()
-	m.provMu.Unlock()
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
-		return
-	}
 	switch r.Method {
 	case http.MethodGet:
+		m.crewMu.Lock()
+		doc, err := m.loadCrew()
+		m.crewMu.Unlock()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "agents": doc.Agents, "servers": doc.Servers, "deny": doc.Deny})
 		return
 	case http.MethodPost:
@@ -75,11 +76,23 @@ func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "method not allowed"})
 		return
 	}
+
 	var ch crewChange
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&ch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid JSON"})
 		return
 	}
+
+	// Serialize the complete read/modify/write/reload sequence. writeConfig uses
+	// provMu, so this separate lock avoids both lost updates and recursive locking.
+	m.crewMu.Lock()
+	defer m.crewMu.Unlock()
+	doc, err := m.loadCrew()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+		return
+	}
+	previous := cloneCrewDoc(doc)
 	for id, raw := range ch.Agents {
 		if !crewAgentRe.MatchString(id) {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "invalid crew agent id " + id})
@@ -105,18 +118,43 @@ func (m *Manager) handleCrew(w http.ResponseWriter, r *http.Request) {
 	if ch.Deny != nil {
 		doc.Deny = *ch.Deny
 	}
-	m.provMu.Lock()
-	err = writePrivate(m.crewPath(), doc)
-	m.provMu.Unlock()
-	if err == nil {
+	if err = writePrivate(m.crewPath(), doc); err == nil {
 		err = m.writeConfig()
 	}
+	if err == nil {
+		err = m.reload(r.Context())
+	}
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+		originalErr := err
+		rollbackErr := writePrivate(m.crewPath(), previous)
+		if rollbackErr == nil {
+			rollbackErr = m.writeConfig()
+		}
+		if rollbackErr == nil {
+			rollbackErr = m.reload(context.Background())
+		}
+		if rollbackErr != nil {
+			originalErr = fmt.Errorf("%w (crew configuration rollback also failed: %v)", originalErr, rollbackErr)
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": originalErr.Error()})
 		return
 	}
-	m.reloadQuietly(r.Context())
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+}
+
+func cloneCrewDoc(doc crewDoc) crewDoc {
+	cloneRaw := func(source map[string]json.RawMessage) map[string]json.RawMessage {
+		result := make(map[string]json.RawMessage, len(source))
+		for key, value := range source {
+			result[key] = append(json.RawMessage(nil), value...)
+		}
+		return result
+	}
+	return crewDoc{
+		Agents: cloneRaw(doc.Agents),
+		Servers: cloneRaw(doc.Servers),
+		Deny: append([]string(nil), doc.Deny...),
+	}
 }
 
 func isNull(raw json.RawMessage) bool {

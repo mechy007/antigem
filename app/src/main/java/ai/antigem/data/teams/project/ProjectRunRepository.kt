@@ -10,7 +10,7 @@ object ProjectRunRepository {
         planningMemberId: String,
         workerMemberIds: List<String>,
         objective: String,
-        acceptanceCriteria: List<String>,
+        acceptanceCriteria: String,
         assignmentMode: String,
         priority: String,
         workspaceRef: String?

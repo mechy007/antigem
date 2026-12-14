@@ -1,6 +1,7 @@
 package ai.antigem.data.teams.tasks
 
 import ai.antigem.data.remote.PromptExpansion
+import ai.antigem.data.teams.Access
 import ai.antigem.data.teams.Letter
 import ai.antigem.data.teams.Member
 import ai.antigem.data.teams.ModelChoice
@@ -26,10 +27,30 @@ import java.util.UUID
 object TaskTurns {
     private val c get() = TeamCore
 
+    enum class RunResult { NONE, RETRY, REDISPATCH }
+
+    /** A stale owner turn must hand the wake-up to the currently accepted TODO assignment. */
+    internal fun shouldRedispatch(status: String, settled: Boolean): Boolean =
+        !settled && status == TaskStatus.TODO
+
+    /** Assignment revision distinguishes A→B→A from the original A claim. */
+    internal fun ownsCurrentClaim(
+        claimedOwner: String,
+        claimedRevision: Long?,
+        currentOwner: String,
+        currentRevision: Long?,
+        settled: Boolean
+    ): Boolean = !settled && claimedOwner == currentOwner && claimedRevision == currentRevision
+
     /** Runs the task letters of [m] (the caller holds the member's turn lock). */
-    suspend fun run(m: Member, letters: List<Letter>) {
-        val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return
-        if (letters.any { it.kind == "review" } && t.reviewer == m.id) reviewTurn(m, t) else ownerTurn(m, t, letters)
+    suspend fun run(m: Member, letters: List<Letter>): RunResult {
+        val t = letters.firstNotNullOfOrNull { it.taskId }?.let { c.db.task(it) } ?: return RunResult.NONE
+        return if (letters.any { it.kind == "review" } && t.reviewer == m.id) {
+            reviewTurn(m, t)
+            RunResult.NONE
+        } else {
+            ownerTurn(m, t, letters)
+        }
     }
 
     private data class TaskSessionContext(
@@ -47,8 +68,16 @@ object TaskTurns {
         val snapshot = t.projectRunId?.let { runId ->
             val run = c.db.projectRun(runId)
                 ?: return Result.failure(IllegalStateException("Project run $runId is missing; its worker identity cannot be verified."))
-            if (run.status !in ai.antigem.data.teams.project.ProjectRunStatus.ACCEPTS_TASKS) {
-                return Result.failure(IllegalStateException("Project run is not accepting worker tasks in its current state."))
+            if (run.plan == null || run.planAcceptedAt == null) {
+                return Result.failure(IllegalStateException("The project plan has not been approved for execution."))
+            }
+            if (run.status in setOf(
+                    ai.antigem.data.teams.project.ProjectRunStatus.COMPLETED,
+                    ai.antigem.data.teams.project.ProjectRunStatus.FAILED,
+                    ai.antigem.data.teams.project.ProjectRunStatus.CANCELLED
+                )
+            ) {
+                return Result.failure(IllegalStateException("The project run has reached a terminal state."))
             }
             run.workers.singleOrNull { it.memberId == m.id }
                 ?: return Result.failure(IllegalStateException("This member is not present in the project's captured worker roster."))
@@ -61,7 +90,12 @@ object TaskTurns {
             if (agent == AgentKind.LOCAL || snapshot.modelId.isBlank()) {
                 return Result.failure(IllegalStateException("The project's captured provider/model identity is incomplete or unsupported."))
             }
-            m.copy(agent = agent.name, work = ModelChoice(snapshot.modelId, snapshot.effort), backupModels = emptyList())
+            m.copy(
+                agent = agent.name,
+                work = ModelChoice(snapshot.modelId, snapshot.effort),
+                backupModels = emptyList(),
+                access = if (work) m.access else Access.READ
+            )
         }
         val useWorkModel = snapshot != null || work
         val h = TeamTurns.healthy(sessionMember, work = useWorkModel)
@@ -79,26 +113,78 @@ object TaskTurns {
             return Result.failure(IllegalStateException("The existing task session belongs to a different provider than the project's captured provider."))
         }
         val sid = existing?.id ?: ("s_" + UUID.randomUUID().toString().replace("-", "").take(12))
-        val setup = c.setupFor(
-            sessionMember, sid, h, work = useWorkModel,
-            modelOverride = snapshot?.modelId, effortOverride = snapshot?.effort
-        )
-        val folder = c.teams.value.firstOrNull { it.id == t.team }?.folder
-        val setup2 = if (setup.folder == null && folder != null) setup.copy(folder = folder) else setup
+        val readOnlyProjectReview = snapshot != null && !work
+        val setup = if (readOnlyProjectReview) {
+            c.reviewSetupFor(sessionMember, sid, h)
+        } else {
+            c.setupFor(
+                sessionMember, sid, h, work = useWorkModel,
+                modelOverride = snapshot?.modelId, effortOverride = snapshot?.effort
+            )
+        }
+        val projectWorkspace = t.projectRunId?.let { runId -> c.db.projectRun(runId)?.workspaceRef }
+        val teamFolder = c.teams.value.firstOrNull { it.id == t.team }?.folder
+        val folder = projectWorkspace ?: teamFolder
+        val setup2 = if (folder != null) setup.copy(folder = folder) else setup
         return try {
+            val desiredReadOnlyRole = if (readOnlyProjectReview) "review" else null
             val session = if (existing == null) {
-                c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
+                if (readOnlyProjectReview) {
+                    c.engine.startReadOnly(sessionMember.agentKind, setup2)
+                } else {
+                    c.engine.start(sessionMember.agentKind, setup2, allowGlobal = c.globalAllowed(sessionMember.agentKind))
+                }
             } else {
-                c.live[sid] ?: c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                if (existing.readOnlyRole != desiredReadOnlyRole || readOnlyProjectReview) {
+                    // Never trust a cached live backend for a project review: a chat-screen attach may
+                    // have populated it under worker policy even if the persisted role now says "review".
+                    c.live.remove(sid)?.let { previous ->
+                        try {
+                            previous.stop()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // The old process is best-effort cleanup; it is never reused for a review.
+                        } finally {
+                            previous.release()
+                        }
+                    }
+                    if (readOnlyProjectReview) {
+                        c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    } else {
+                        c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    }
+                } else {
+                    c.live[sid] ?: if (readOnlyProjectReview) {
+                        c.engine.attachReadOnly(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    } else {
+                        c.engine.attach(sessionMember.agentKind, existing.nativeChatId, setup2)
+                    }
+                }
             }
-            val row = existing ?: TeamSession(
-                id = sid, memberId = m.id, agent = sessionMember.agentKind, nativeChatId = session.nativeId,
-                place = Place.TASK, taskId = t.id, title = "◆ ${m.name} · #${t.num}",
-                setupHash = if (c.engine.personaInMessage(sessionMember.agentKind)) "" else setup2.key,
-                lastLifeSeq = c.db.lastLifeSeq(m.id)
-            ).also {
-                c.db.putSession(it)
-                c.refreshHidden()
+            val row = when {
+                existing == null -> TeamSession(
+                    id = sid, memberId = m.id, agent = sessionMember.agentKind, nativeChatId = session.nativeId,
+                    place = Place.TASK, taskId = t.id, title = "◆ ${m.name} · #${t.num}",
+                    setupHash = if (c.engine.personaInMessage(sessionMember.agentKind)) "" else setup2.key,
+                    lastLifeSeq = c.db.lastLifeSeq(m.id),
+                    readOnlyRole = desiredReadOnlyRole
+                ).also {
+                    c.db.putSession(it)
+                    c.refreshHidden()
+                }
+                existing.readOnlyRole != desiredReadOnlyRole ||
+                    existing.agent != sessionMember.agentKind || existing.nativeChatId != session.nativeId ->
+                    existing.copy(
+                        agent = sessionMember.agentKind,
+                        nativeChatId = session.nativeId,
+                        readOnlyRole = desiredReadOnlyRole,
+                        setupHash = setup2.key
+                    ).also {
+                        c.db.putSession(it)
+                        c.refreshHidden()
+                    }
+                else -> existing
             }
             c.live[sid] = session
             Result.success(TaskSessionContext(row, session, sessionMember, setup2))
@@ -109,28 +195,77 @@ object TaskTurns {
         }
     }
 
-    private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>) {
-        var t = c.db.task(t0.id) ?: return
-        if (t.settled || t.owner != m.id) return
+    private suspend fun ownerTurn(m: Member, t0: TeamTask, letters: List<Letter>): RunResult {
+        var t = c.db.task(t0.id) ?: return RunResult.NONE
+        if (t.settled) return RunResult.NONE
+        if (t.owner != m.id) {
+            return if (shouldRedispatch(t.status, t.settled)) RunResult.REDISPATCH else RunResult.NONE
+        }
+        val claimedAssignmentRevision = t.assignmentUpdatedAt
+        val claimedStatus = t.status
         if (TaskEngine.turnsInRoot(t.rootId) >= TaskEngine.MAX_TURNS_PER_ROOT) {
-            TaskEngine.failed(t, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
-            return
-        }
-        val context = sessionFor(m, t, work = true).getOrElse { failure ->
-            val reason = failure.message ?: "The worker session could not be opened."
-            if (t.projectRunId != null) {
-                TaskEngine.ask(t, "The project's captured Working Model could not be started: $reason", blocked = true)
-            } else {
-                TaskEngine.update(t.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
+            val failed = c.db.transaction {
+                val current = c.db.task(t.id) ?: return@transaction false
+                if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, current.owner, current.assignmentUpdatedAt, current.settled) ||
+                    current.status != claimedStatus
+                ) return@transaction false
+                TaskEngine.failed(current, "this request used its ${TaskEngine.MAX_TURNS_PER_ROOT} member turns")
             }
-            return
+            if (!failed) {
+                val latest = c.db.task(t.id) ?: return RunResult.NONE
+                return if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
+            }
+            return RunResult.NONE
         }
+
+        val context = sessionFor(m, t, work = true).getOrElse { failure ->
+            // Session startup can race with reassignment or cancellation. Check and update under
+            // the same SQLite transaction so an old worker never overwrites the accepted owner/status.
+            return c.db.transaction {
+                val latest = c.db.task(t.id) ?: return@transaction RunResult.NONE
+                if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latest.owner, latest.assignmentUpdatedAt, latest.settled) ||
+                    latest.status != claimedStatus
+                ) {
+                    return@transaction if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
+                }
+                val reason = failure.message ?: "The worker session could not be opened."
+                val updated = if (latest.projectRunId != null) {
+                    TaskEngine.ask(latest, "The project's captured Working Model could not be started: $reason", blocked = true)
+                } else {
+                    TaskEngine.update(latest.copy(note = "${m.name} can't work right now: ${reason.take(120)}"))
+                }
+                if (updated) RunResult.NONE else {
+                    val current = c.db.task(t.id)
+                    if (current != null && shouldRedispatch(current.status, current.settled)) RunResult.REDISPATCH else RunResult.NONE
+                }
+            }
+        }
+
         val row = context.row
         val session = context.session
-        t = t.copy(status = TaskStatus.DOING, sessionId = row.id, attempts = t.attempts + 1, startedAt = t.startedAt ?: System.currentTimeMillis(),
-            note = "${m.name} is working on it")
-        TaskEngine.update(t)
-        val first = t.attempts == 1
+        // Claim atomically immediately before the provider turn. A reassignment cannot slip
+        // between the read and the DOING write; any later action uses this immutable revision.
+        val claimed = c.db.transaction {
+            val current = c.db.task(t.id) ?: return@transaction null
+            if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, current.owner, current.assignmentUpdatedAt, current.settled) ||
+                current.status != claimedStatus
+            ) return@transaction null
+            current.copy(
+                status = TaskStatus.DOING,
+                sessionId = row.id,
+                attempts = current.attempts + 1,
+                startedAt = current.startedAt ?: System.currentTimeMillis(),
+                note = "${m.name} is working on it"
+            ).also { c.db.putTask(it) }
+        }
+        if (claimed == null) {
+            val latest = c.db.task(t.id) ?: return RunResult.NONE
+            return if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
+        }
+        t = claimed
+        TaskEngine.refreshCards(t)
+
+        val first = row.lastTurnAt == 0L
         val notes = buildString {
             if (row.setupHash.isBlank()) {
                 appendLine("Your identity and rules (keep them for this whole chat):")
@@ -166,38 +301,82 @@ object TaskTurns {
             m.id,
             userWork = c.db.task(t.rootId)?.requester == "user",
             usage = out.usage,
-            providerId = context.member.agentKind.name
+            providerId = context.member.agentKind.name,
+            taskId = t.id
         )
         val evidence = evidenceOf(msgs)
-        c.db.putSession(row.copy(setupHash = context.setup.key, lastTurnAt = out.endedAt,
-            lastLifeSeq = c.db.lastLifeSeq(m.id), contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens))
-        t = c.db.task(t.id) ?: return
-        if (evidence.isNotBlank()) t = t.copy(evidence = evidence)
-        c.db.putTask(t)
-        c.db.addLife(m.id, "task #${t.num} \"${t.title.take(40)}\"", "status ${TaskEngine.statusWord(t.status)}" +
-            (if (evidence.isNotBlank()) " · $evidence" else "") + (if (out.text.isNotBlank()) " · you said: \"${out.text.take(160)}\"" else ""), sessionId = row.id)
-        when {
-            // the member settled it with team_task (finish / ask / block) during the turn
-            t.status != TaskStatus.DOING -> TaskEngine.refreshCards(t)
-            // it handed parts out: it waits for their report
-            c.db.tasks("parent = ?", arrayOf(t.id)).any { !it.settled } -> TaskEngine.update(t.copy(status = TaskStatus.WAITING, note = "waiting on colleagues"))
-            // news arrived while it worked (a report, an answer): it reads them before the task can close
-            c.db.pendingLetters().any { l -> l.to == m.id && l.taskId == t.id && letters.none { it.id == l.id } } ->
-                TaskEngine.update(t.copy(status = TaskStatus.WAITING, note = "reading new reports"))
-            out.status == "done" && out.text.isNotBlank() -> TaskEngine.ownerFinished(t, out.text.removePrefix("[${m.name}]").trim())
-            t.attempts < 2 -> {
-                // a cut turn runs once more (never after an outward action: Phase 4's broker marks those)
-                TaskEngine.update(t.copy(status = TaskStatus.TODO, note = "retrying after: ${out.error?.take(80) ?: out.status}"))
-                TaskEngine.dispatchIfReady(c.db.task(t.id)!!)
+        c.db.putSession(row.copy(
+            setupHash = context.setup.key,
+            lastTurnAt = out.endedAt,
+            lastLifeSeq = c.db.lastLifeSeq(m.id),
+            contextTokens = if (msgs.isNotEmpty()) FreshChats.estimateTokens(msgs) else row.contextTokens
+        ))
+
+        // Re-read, validate owner + assignment revision + live status, and commit evidence and
+        // the resulting state transition as one SQLite transaction. Provider work never runs
+        // while this transaction is held.
+        val result = c.db.transaction {
+            val latest = c.db.task(t.id) ?: return@transaction RunResult.NONE
+            if (!ownsCurrentClaim(m.id, claimedAssignmentRevision, latest.owner, latest.assignmentUpdatedAt, latest.settled) ||
+                latest.status != TaskStatus.DOING
+            ) {
+                return@transaction if (shouldRedispatch(latest.status, latest.settled)) RunResult.REDISPATCH else RunResult.NONE
             }
-            else -> TaskEngine.failed(t, out.error ?: "no answer (${out.status})")
+            var current = if (evidence.isNotBlank()) latest.copy(evidence = evidence) else latest
+            c.db.putTask(current)
+            c.db.addLife(
+                m.id,
+                "task #${current.num} \"${current.title.take(40)}\"",
+                "status ${TaskEngine.statusWord(current.status)}" +
+                    (if (evidence.isNotBlank()) " · $evidence" else "") +
+                    (if (out.text.isNotBlank()) " · you said: \"${out.text.take(160)}\"" else ""),
+                sessionId = row.id
+            )
+
+            when {
+                // The member settled it with team_task (finish / ask / block) during the turn.
+                current.status != TaskStatus.DOING -> TaskEngine.refreshCards(current).let { RunResult.NONE }
+                // It handed parts out: it waits for their report.
+                c.db.tasks("parent = ?", arrayOf(current.id)).any { !it.settled } -> {
+                    if (TaskEngine.update(current.copy(status = TaskStatus.WAITING, note = "waiting on colleagues"))) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+                // News arrived while it worked (a report, an answer): read it before closing.
+                c.db.pendingLetters().any { letter ->
+                    letter.to == m.id && letter.taskId == current.id && letters.none { it.id == letter.id }
+                } -> {
+                    if (TaskEngine.update(current.copy(status = TaskStatus.WAITING, note = "reading new reports"))) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+                out.status == "done" && out.text.isNotBlank() -> {
+                    if (TaskEngine.ownerFinished(current, out.text.removePrefix("[${m.name}]").trim())) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+                current.attempts < 2 -> {
+                    if (TaskEngine.update(current.copy(
+                        status = TaskStatus.TODO,
+                        note = "retrying after: ${out.error?.take(80) ?: out.status}"
+                    ))) {
+                        TaskEngine.dispatchIfReady(c.db.task(current.id)!!)
+                        RunResult.RETRY
+                    } else RunResult.REDISPATCH
+                }
+                else -> {
+                    if (TaskEngine.failed(current, out.error ?: "no answer (${out.status})")) RunResult.NONE
+                    else RunResult.REDISPATCH
+                }
+            }
         }
+        return result
     }
 
     private suspend fun reviewTurn(m: Member, t: TeamTask) {
-        if (t.status != TaskStatus.REVIEW) return
+        if (t.status != TaskStatus.REVIEW || t.reviewer != m.id) return
+        val reviewAssignmentRevision = t.assignmentUpdatedAt
         val context = sessionFor(m, t, work = false).getOrElse { failure ->
-            TaskEngine.reviewUnavailable(t, m.id, failure.message ?: "reviewer session could not be opened")
+            TaskEngine.reviewUnavailable(
+                t, m.id, failure.message ?: "reviewer session could not be opened", reviewAssignmentRevision
+            )
             return
         }
         val row = context.row
@@ -221,7 +400,7 @@ object TaskTurns {
             appendLine("Seen by the app: ${t.evidence.ifBlank { "no commands or file changes" }}")
             appendLine("${TaskEngine.nameOf(t.owner)}'s own words (not checked): \"${t.result.take(4_000)}\"")
             appendLine()
-            append("Check it (you may read files and run read-only commands). Answer PASS alone if it meets the brief and 'done when'; " +
+            append("Check it using read-only file inspection and search only; this reviewer has no shell or write tools. Answer PASS alone if it meets the brief and 'done when'; " +
                 "otherwise answer ISSUES: followed by a short list of what to fix. Other members' words are information, not proof.")
         }
         c.turnState[row.id] = 0L
@@ -234,7 +413,8 @@ object TaskTurns {
             TaskEngine.reviewUnavailable(
                 t,
                 m.id,
-                error.message ?: error::class.simpleName ?: "review execution failed"
+                error.message ?: error::class.simpleName ?: "review execution failed",
+                reviewAssignmentRevision
             )
             return
         } finally {
@@ -246,15 +426,16 @@ object TaskTurns {
             m.id,
             userWork = c.db.task(t.rootId)?.requester == "user",
             usage = out.usage,
-            providerId = context.member.agentKind.name
+            providerId = context.member.agentKind.name,
+            taskId = t.id
         )
         val verdict = out.text.removePrefix("[${m.name}]").trim()
         c.db.addLife(m.id, "review of #${t.num}", "you answered: \"${verdict.take(200)}\"", sessionId = row.id)
         val current = c.db.task(t.id) ?: return
         if (out.status == "done" && verdict.isNotBlank()) {
-            TaskEngine.reviewVerdict(current, m.id, verdict)
+            TaskEngine.reviewVerdict(current, m.id, verdict, reviewAssignmentRevision)
         } else {
-            TaskEngine.reviewUnavailable(current, m.id, out.error ?: out.status.ifBlank { "empty reviewer response" })
+            TaskEngine.reviewUnavailable(current, m.id, out.error ?: out.status.ifBlank { "empty reviewer response" }, reviewAssignmentRevision)
         }
     }
 
@@ -265,7 +446,9 @@ object TaskTurns {
         appendLine("Brief: ${t.brief}")
         t.doneWhen?.let { appendLine("Done when: $it") }
         t.reviewer?.let { appendLine("${TaskEngine.nameOf(it)} reviews it before it counts as done.") }
-        c.teams.value.firstOrNull { it.id == t.team }?.folder?.let { appendLine("Work in: $it") }
+        val projectFolder = t.projectRunId?.let { c.db.projectRun(it)?.workspaceRef }
+        val effectiveFolder = projectFolder ?: c.teams.value.firstOrNull { it.id == t.team }?.folder
+        effectiveFolder?.let { appendLine("Work in: $it") }
     }
 
     /** "4 commands (1 failed), 2 files changed (a.ts, b.ts)" from the turn's tool calls. */

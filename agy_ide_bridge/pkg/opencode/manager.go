@@ -60,6 +60,7 @@ type Manager struct {
 	version    string
 
 	provMu sync.Mutex
+	crewMu sync.Mutex
 
 	// the models.dev catalog, for what custom endpoints' models can do (capabilities.go)
 	catalog catalogCache

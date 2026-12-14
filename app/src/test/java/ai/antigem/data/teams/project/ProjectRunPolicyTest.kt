@@ -48,6 +48,28 @@ class ProjectRunPolicyTest {
         qualityScore = quality
     )
 
+    private fun completedRun(): ProjectRun {
+        val planTask = ProjectPlanTask(
+            id = "task-1",
+            title = "Implement bounded feature",
+            brief = "Implement and validate the feature.",
+            doneWhen = "The targeted tests pass.",
+            primaryCategory = TaskCategory.CODING,
+            assignedWorkerId = "worker-a",
+            assignmentSource = "automatic",
+            assignmentReason = "Selected from the eligible project roster.",
+            taskId = ProjectPlanPolicy.stableTaskId("run-1", "task-1")
+        )
+        return run().copy(
+            status = ProjectRunStatus.COMPLETED,
+            plan = ProjectPlan(summary = "Complete the feature.", tasks = listOf(planTask)),
+            planAcceptedAt = 1L,
+            completedAt = 2L,
+            finalAcceptanceSummary = "All acceptance criteria passed.",
+            finalAcceptanceVerdict = "PASS"
+        )
+    }
+
     @Test fun projectRunRejectsLocalOrUnknownPlanningAndWorkerAgents() {
         assertTrue(ProjectRunPolicy.validateRun(
             run().copy(planningModel = ProjectModelSnapshot("boss", "LOCAL"))
@@ -58,7 +80,7 @@ class ProjectRunPolicyTest {
     }
 
     @Test fun completedProjectRunIsImmutable() {
-        val completed = run().copy(status = ProjectRunStatus.COMPLETED)
+        val completed = completedRun()
         assertTrue(ProjectRunPolicy.validateUpdate(
             completed,
             completed.copy(objective = "A different objective", updatedAt = completed.updatedAt + 1)
@@ -66,7 +88,7 @@ class ProjectRunPolicyTest {
     }
 
     @Test fun terminalProjectRunsCannotBeReopened() {
-        val completed = run().copy(status = ProjectRunStatus.COMPLETED)
+        val completed = completedRun()
         assertTrue(ProjectRunPolicy.validateUpdate(completed, completed.copy(status = ProjectRunStatus.RUNNING, updatedAt = completed.updatedAt + 1)) != null)
     }
 
@@ -89,7 +111,7 @@ class ProjectRunPolicyTest {
 
     @Test fun terminalProjectRunsCannotReceiveAssignments() {
         val decision = ProjectRunPolicy.assign(
-            run().copy(status = ProjectRunStatus.COMPLETED),
+            completedRun(),
             AssignmentRequest(primaryCategory = TaskCategory.CODING),
             listOf(candidate("worker-a"), candidate("worker-b"))
         ) as AssignmentDecision.Blocked

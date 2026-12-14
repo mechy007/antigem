@@ -491,13 +491,17 @@ func (m *Manager) handleCustomProviders(w http.ResponseWriter, r *http.Request, 
 }
 
 // reloadQuietly makes a running server pick up a changed config. A server that is not running reads it at start.
-func (m *Manager) reloadQuietly(ctx context.Context) {
+func (m *Manager) reload(ctx context.Context) error {
 	if !m.Running() {
-		return
+		return nil // The next cold start reads the already-persisted config.
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	_ = m.Call(cctx, http.MethodPost, "/api/location/reload", nil, nil)
+	return m.Call(cctx, http.MethodPost, "/api/location/reload", nil, nil)
+}
+
+func (m *Manager) reloadQuietly(ctx context.Context) {
+	_ = m.reload(ctx)
 }
 
 type fetchModelsRequest struct {

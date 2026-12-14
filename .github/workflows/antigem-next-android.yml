@@ -21,6 +21,7 @@ on:
   pull_request:
     branches:
       - antigem-next
+      - feat/project-planning-isolation
     paths:
       - "app/**"
       - "rust/**"
@@ -40,19 +41,22 @@ on:
 permissions:
   contents: read
 
+# Keep one active/pending Android validation per PR/ref; newer commits supersede older runs.
 concurrency:
-  group: antigem-next-android-${{ github.ref }}
+  group: antigem-next-android-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   android-debug:
     name: Run Android unit tests and build an unsigned debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Check out full history
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Fetch pinned Termux build submodules
         run: git submodule update --init --depth 1 termux-am termux-terminal-emulator
@@ -81,7 +85,9 @@ jobs:
 
       - name: Run Go bridge unit tests
         working-directory: agy_ide_bridge
-        run: go test ./...
+        run: |
+          cp ../version.json pkg/buildinfo/version.json
+          go test ./...
 
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
@@ -104,7 +110,7 @@ jobs:
       - name: Run Android unit tests and assemble debug APK
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon \
+          ./gradlew --no-daemon --no-configuration-cache \
             :app:testDebugUnitTest \
             :app:assembleDebug \
             -Pabi=arm64 \

@@ -2,6 +2,11 @@ package ai.antigem.data.teams.project
 
 import ai.antigem.domain.model.AgentKind
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import java.security.MessageDigest
 
 /** User-visible routing modes for a project run. */
 object AssignmentMode {
@@ -64,7 +69,73 @@ data class ProjectModelSnapshot(
     val memberId: String,
     val agentId: String,
     val modelId: String = "",
-    val effort: String = ""
+    val effort: String = "",
+    /** Work categories this captured worker is declared able to handle. */
+    val capabilities: List<String> = TaskCategory.BUILT_IN.sorted() + "custom:*"
+)
+
+/** A bounded task proposed by the Planning Model. User assignment and task IDs are app-owned fields. */
+@Serializable
+data class ProjectPlanTask(
+    val id: String,
+    val title: String,
+    val brief: String,
+    val doneWhen: String,
+    val primaryCategory: String,
+    val secondaryCategories: List<String> = emptyList(),
+    val customCategoryName: String? = null,
+    val dependencies: List<String> = emptyList(),
+    val requiredCapabilities: List<String> = emptyList(),
+    val requiresReview: Boolean = false,
+    /** Set only by the user in the plan-review UI; never trusted from model output. */
+    val selectedWorkerId: String? = null,
+    /** User-authorized fallback for a selected/locked worker only. */
+    val fallbackAllowed: Boolean = false,
+    /** Coordinator-owned routing result persisted before task creation for crash-safe retries. */
+    val assignedWorkerId: String? = null,
+    /** Coordinator-owned independent reviewer, persisted before approval materialization. */
+    val assignedReviewerId: String? = null,
+    val assignmentSource: String? = null,
+    val assignmentReason: String? = null,
+    /** Stable AntiGem task ID, assigned by the coordinator after an accepted plan is materialized. */
+    val taskId: String? = null
+)
+
+/** Final acceptance decision from the same read-only Planning Model; never accepted as a worker/tool action. */
+@Serializable
+data class ProjectAcceptance(
+    val version: Int = 1,
+    val verdict: String,
+    val summary: String,
+    val issues: List<String> = emptyList()
+)
+
+/** Strip app-owned routing values before decoding untrusted Planning Model proposal JSON. */
+internal fun decodePlannerProposal(rawJson: String): ProjectPlan {
+    val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    val root = json.parseToJsonElement(rawJson) as? JsonObject
+        ?: error("The Planning Model proposal must be a JSON object.")
+    val rawTasks = root["tasks"] as? JsonArray
+        ?: error("The Planning Model proposal must contain a tasks array.")
+    val appOwnedFields = setOf(
+        "selectedWorkerId", "fallbackAllowed", "assignedWorkerId", "assignedReviewerId",
+        "assignmentSource", "assignmentReason", "taskId"
+    )
+    val cleanTasks = JsonArray(rawTasks.map { item ->
+        val task = item as? JsonObject ?: return@map item
+        JsonObject(task.filterKeys { it !in appOwnedFields })
+    })
+    val cleanRoot = JsonObject(root.toMutableMap().apply { put("tasks", cleanTasks) })
+    return json.decodeFromJsonElement(ProjectPlan.serializer(), cleanRoot)
+}
+
+/** Model output and app-side approval metadata persisted together for reliable resume. */
+@Serializable
+data class ProjectPlan(
+    val version: Int = 1,
+    val summary: String,
+    val risks: List<String> = emptyList(),
+    val tasks: List<ProjectPlanTask>
 )
 
 /**
@@ -85,7 +156,19 @@ data class ProjectRun(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val startedAt: Long? = null,
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    /** Stable Teams session used by the isolated Planning Model. */
+    val planningSessionId: String? = null,
+    /** Validated proposal. It remains editable until the user explicitly approves it. */
+    val plan: ProjectPlan? = null,
+    val planGeneratedAt: Long? = null,
+    val planAcceptedAt: Long? = null,
+    val planningError: String? = null,
+    val finalAcceptanceSummary: String? = null,
+    /** Full validated issue list from the last Planning Model final-acceptance pass. */
+    val finalAcceptanceIssues: List<String> = emptyList(),
+    val finalAcceptanceVerdict: String? = null,
+    val executionStartedAt: Long? = null
 ) {
     val planningMemberId: String get() = planningModel.memberId
     val workerMemberIds: List<String> get() = workers.map { it.memberId }
@@ -159,6 +242,48 @@ object ProjectRunPolicy {
         if (run.acceptanceCriteria.size > 50 || run.acceptanceCriteria.any { it.isBlank() || it.length > 1_000 }) {
             return "Acceptance criteria must contain at most 50 non-empty entries of at most 1,000 characters."
         }
+        run.plan?.let { plan ->
+            ProjectPlanPolicy.validate(plan)?.let { return "Invalid project plan: $it" }
+            if (plan.tasks.any { it.assignedWorkerId != null && it.assignedWorkerId !in run.workerMemberIds }) {
+                return "An assigned plan task points outside the project's immutable worker roster."
+            }
+            if (plan.tasks.any { it.assignedWorkerId != null && (it.assignmentSource.isNullOrBlank() || it.assignmentReason.isNullOrBlank()) }) {
+                return "Every routed plan task must retain its assignment source and reason."
+            }
+            if (plan.tasks.any { it.assignedReviewerId != null && (
+                    it.assignedWorkerId == null || it.assignedReviewerId !in run.workerMemberIds ||
+                        it.assignedReviewerId == it.assignedWorkerId || !it.requiresReview
+                ) }) {
+                return "A project task reviewer must be a distinct member of the immutable worker roster and must be required by the plan."
+            }
+            if (run.planAcceptedAt != null && plan.tasks.any { it.requiresReview && it.assignedReviewerId.isNullOrBlank() }) {
+                return "Every approved task requiring peer review must retain an independent reviewer."
+            }
+            if (plan.tasks.any { it.assignedWorkerId == null && (it.assignmentSource != null || it.assignmentReason != null || it.taskId != null || it.assignedReviewerId != null) }) {
+                return "A plan task cannot carry materialization metadata before the coordinator has assigned a worker."
+            }
+            if (plan.tasks.any { it.taskId != null && it.taskId != ProjectPlanPolicy.stableTaskId(run.id, it.id) }) {
+                return "A materialized plan task must retain its app-generated stable task ID."
+            }
+            if (run.planAcceptedAt != null && plan.tasks.any {
+                    it.assignedWorkerId == null || it.taskId == null || it.assignmentSource.isNullOrBlank() || it.assignmentReason.isNullOrBlank()
+                }
+            ) {
+                return "An approved plan must have a complete worker routing and materialization snapshot."
+            }
+            if (plan.tasks.any { it.selectedWorkerId != null && it.selectedWorkerId !in run.workerMemberIds }) {
+                return "A user-selected plan worker points outside the project's immutable worker roster."
+            }
+            if (plan.tasks.any { it.fallbackAllowed && (it.selectedWorkerId == null || run.assignmentMode == AssignmentMode.AUTOMATIC) }) {
+                return "Fallback permission requires an explicitly selected Manual or Hybrid worker."
+            }
+        }
+        if (run.planAcceptedAt != null && run.plan == null) return "An approved project run must retain its validated plan."
+        if (run.status == ProjectRunStatus.COMPLETED &&
+            (run.planAcceptedAt == null || run.finalAcceptanceVerdict != "PASS" || run.finalAcceptanceSummary.isNullOrBlank())
+        ) {
+            return "A project run can be completed only after the Planning Model records a final PASS decision."
+        }
         return null
     }
 
@@ -170,6 +295,15 @@ object ProjectRunPolicy {
         if (existing.workers != updated.workers) return "The Working Model roster is immutable; create a new run to change it."
         if (existing.workspaceRef != updated.workspaceRef) return "A project run cannot silently change its workspace."
         if (existing.createdAt != updated.createdAt) return "A project run cannot change its creation timestamp."
+        if (existing.planningSessionId != null && existing.planningSessionId != updated.planningSessionId) {
+            return "A project run cannot replace its Planning Model session."
+        }
+        if (existing.planAcceptedAt != null && updated.plan != existing.plan) {
+            return "An approved project plan is immutable; create a new run to change it."
+        }
+        if (existing.planAcceptedAt != null && updated.planAcceptedAt != existing.planAcceptedAt) {
+            return "An approved project plan cannot be unapproved or re-dated."
+        }
         if (existing.status in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) {
             if (updated.status != existing.status) return "A terminal project run cannot be reopened; create a new run instead."
             if (updated.copy(updatedAt = existing.updatedAt) != existing) return "A terminal project run is immutable."
@@ -261,7 +395,9 @@ object ProjectRunPolicy {
                 !candidate.paused &&
                 candidate.quotaAvailable &&
                 candidate.permissionAllowed &&
-                candidate.capabilities.containsAll(requiredCapabilities) &&
+                requiredCapabilities.all { required ->
+                    required in candidate.capabilities || (required.startsWith("custom:") && "custom:*" in candidate.capabilities)
+                } &&
                 candidate.executionTargets.containsAll(request.requiredTargets)
         }
         val eligibleIds = eligible.map { it.memberId }.toSet()
@@ -350,5 +486,72 @@ object ProjectRunPolicy {
             AssignmentPriority.QUALITY -> quality * 4 + speed - loadPenalty
             else -> speed * 2 + quality * 2 - loadPenalty * 2
         }
+    }
+}
+
+
+/** Validation for untrusted Planning Model output before any worker task is created. */
+object ProjectPlanPolicy {
+    const val MAX_TASKS = 11
+
+    /** App-owned deterministic row ID for one proposal task; used to verify deferred creation. */
+    fun stableTaskId(runId: String, taskId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$runId:$taskId".toByteArray())
+            .take(12)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return "k_project_$digest"
+    }
+
+    fun validate(plan: ProjectPlan): String? {
+        if (plan.version != 1) return "Unsupported plan version."
+        if (plan.summary.isBlank() || plan.summary.length > 4_000) return "The plan summary must contain 1–4,000 characters."
+        if (plan.risks.size > 30 || plan.risks.any { it.isBlank() || it.length > 1_000 }) {
+            return "A plan may contain at most 30 non-empty risks, each up to 1,000 characters."
+        }
+        if (plan.tasks.isEmpty() || plan.tasks.size > MAX_TASKS) {
+            return "A plan must contain between 1 and $MAX_TASKS tasks so it fits the task-tree limit."
+        }
+        val ids = plan.tasks.map { it.id }
+        if (ids.any { !it.matches(Regex("^[A-Za-z0-9_-]{1,40}$")) }) return "Plan task IDs must be 1–40 letters, numbers, hyphens, or underscores."
+        if (ids.distinct().size != ids.size) return "Plan task IDs must be unique."
+        val byId = plan.tasks.associateBy { it.id }
+        for (task in plan.tasks) {
+            if (task.title.isBlank() || task.title.length > 60) return "Task '${task.id}' needs a title of 1–60 characters."
+            if (task.brief.isBlank() || task.brief.length > 8_000) return "Task '${task.id}' needs a brief of 1–8,000 characters."
+            if (task.doneWhen.isBlank() || task.doneWhen.length > 1_000) return "Task '${task.id}' needs an acceptance check of 1–1,000 characters."
+            ProjectRunPolicy.validateCategories(task.primaryCategory, task.secondaryCategories, task.customCategoryName)
+                ?.let { return "Task '${task.id}': $it" }
+            if (task.primaryCategory == TaskCategory.DEPLOYMENT_RELEASE ||
+                TaskCategory.DEPLOYMENT_RELEASE in task.secondaryCategories
+            ) {
+                return "Deployment/release tasks require a separate explicit release workflow and cannot be dispatched by a project plan."
+            }
+            if (task.dependencies.size > MAX_TASKS || task.dependencies.distinct().size != task.dependencies.size) {
+                return "Task '${task.id}' has an invalid dependency list."
+            }
+            if (task.id in task.dependencies) return "Task '${task.id}' cannot depend on itself."
+            if (task.dependencies.any { it !in byId }) return "Task '${task.id}' depends on an unknown plan task."
+            if (task.requiredCapabilities.size > 20 || task.requiredCapabilities.any { it.isBlank() || it.length > 80 }) {
+                return "Task '${task.id}' has invalid required capabilities."
+            }
+            if (task.taskId != null && !task.taskId.startsWith("k_")) return "Task '${task.id}' has an invalid AntiGem task reference."
+            if (task.selectedWorkerId != null && task.selectedWorkerId.isBlank()) return "Task '${task.id}' has an empty worker selection."
+        }
+        val visiting = mutableSetOf<String>()
+        val visited = mutableSetOf<String>()
+        fun visit(id: String): Boolean {
+            if (id in visiting) return false
+            if (id in visited) return true
+            visiting += id
+            for (dependency in byId.getValue(id).dependencies) {
+                if (!visit(dependency)) return false
+            }
+            visiting -= id
+            visited += id
+            return true
+        }
+        if (ids.any { !visit(it) }) return "The plan contains a dependency cycle."
+        return null
     }
 }

@@ -78,13 +78,19 @@ pub extern "system" fn Java_ai_antigem_data_rust_NativeRuntimeBridge_nativeEvalu
     let context = match env.get_string(&context_json) {
         Ok(value) => value.to_string_lossy().into_owned(),
         Err(error) => {
-            return to_java_string(&mut env, json!({"error": format!("context JNI error: {error}")}).to_string())
+            return to_java_string(
+                &mut env,
+                json!({"error": format!("context JNI error: {error}")}).to_string(),
+            )
         }
     };
     let request = match env.get_string(&request_json) {
         Ok(value) => value.to_string_lossy().into_owned(),
         Err(error) => {
-            return to_java_string(&mut env, json!({"error": format!("request JNI error: {error}")}).to_string())
+            return to_java_string(
+                &mut env,
+                json!({"error": format!("request JNI error: {error}")}).to_string(),
+            )
         }
     };
 
@@ -113,8 +119,9 @@ mod tests {
             "request_count": 1,
             "estimated_cost_micros_usd": null
         });
-        let result = evaluate_context_window_json(&context.to_string(), &request.to_string(), false)
-            .expect("valid context evaluation");
+        let result =
+            evaluate_context_window_json(&context.to_string(), &request.to_string(), false)
+                .expect("valid context evaluation");
         assert_eq!(result["decision"], "reduce_input");
         assert_eq!(result["max_input_tokens"], 1000);
     }
@@ -135,8 +142,9 @@ mod tests {
             "request_count": 1,
             "estimated_cost_micros_usd": null
         });
-        let result = evaluate_context_window_json(&context.to_string(), &request.to_string(), false)
-            .expect("valid context evaluation");
+        let result =
+            evaluate_context_window_json(&context.to_string(), &request.to_string(), false)
+                .expect("valid context evaluation");
         assert_eq!(result["decision"], "pause_unknown_limit");
     }
 

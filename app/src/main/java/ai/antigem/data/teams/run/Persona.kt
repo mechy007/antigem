@@ -26,6 +26,8 @@ object Persona {
         val hasTools: Boolean,
         /** A Planning Model has read/search tools only, never team MCP or execution tools. */
         val hasReadOnlyTools: Boolean = false,
+        /** "planning" or "review": role-specific instructions for a read-only session. */
+        val readOnlyRole: String = "planning",
         /** Tools come through a shared server that needs the `me` argument (Antigravity, DeepSeek Harness). */
         val meToken: String? = null,
         /** Colleague id → facts made by code ("worked together 7× · last 3 Dec · …", docs/teams/05-growth.md). */
@@ -86,8 +88,15 @@ object Persona {
         appendLine()
         appendLine("## Your tools")
         if (i.hasReadOnlyTools) {
-            appendLine("## Planning Model read-only capabilities")
-            appendLine("You may inspect and search project files. These capabilities are read-only: do not edit or write files, run commands or shells, build or test, create or change tasks, contact workers, or perform outward actions. Return a proposed plan, task breakdown, dependencies, risks, and acceptance checks to AntiGem's project coordinator. The app, not you, creates and dispatches worker tasks.")
+            appendLine("## Read-only capabilities")
+            appendLine("You may inspect and search project files. These capabilities are read-only: do not edit or write files, run commands or shells, build or test, create or change tasks, contact workers, or perform outward actions.")
+            if (i.readOnlyRole == "review") {
+                appendLine("## Independent peer-review role")
+                appendLine("Review the assigned task against its brief and measurable done-when criteria. Inspect project files and evidence only. Return PASS only when the criteria are met; otherwise return ISSUES: with specific gaps and required corrections. Do not change files, create tasks, message colleagues, or claim tests ran unless the app supplies actual execution evidence.")
+            } else {
+                appendLine("## Planning Model role")
+                appendLine("You are the single Planning Model boss. Return a proposed plan, task breakdown, dependencies, risks, worker capability needs, and acceptance checks to AntiGem's project coordinator. Do not choose worker owners or dispatch tasks. The app, not you, creates and dispatches worker tasks.")
+            }
         } else if (!i.hasTools) {
             appendLine("You have no team tools in this agent yet (the user has not allowed them). Talk only; if you need a colleague, say so in your reply.")
         } else {

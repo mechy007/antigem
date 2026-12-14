@@ -19,6 +19,8 @@ import java.io.File
  * Android's own SQLite, no extra library. The file lives in `~/.antigem/teams/` next to the Markdown files.
  */
 class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.absolutePath, null, VERSION) {
+    private val transactionDepth = ThreadLocal.withInitial { 0 }
+    private val transactionRollbackOnly = ThreadLocal.withInitial { false }
 
     data class UsageOverview(
         val turns: Long = 0,
@@ -102,6 +104,16 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             db.execSQL("CREATE TABLE project_runs (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, status TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX project_runs_status ON project_runs(status, updatedAt)")
         }
+        // v9: remember provider-enforced read-only planner/reviewer sessions so the chat-screen setup hook cannot add worker tools.
+        if (oldVersion < 9) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN readOnlyRole TEXT")
+        }
+        // v10: attribute every Teams turn to its project run/task when applicable; legacy rows remain unassigned.
+        if (oldVersion < 10) {
+            db.execSQL("ALTER TABLE usage ADD COLUMN projectRunId TEXT")
+            db.execSQL("ALTER TABLE usage ADD COLUMN taskId TEXT")
+            db.execSQL("CREATE INDEX usage_project_run ON usage(projectRunId, at)")
+        }
     }
 
     // ------------------------------------------------------------------ sessions
@@ -113,6 +125,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             put("listed", if (s.listed) 1 else 0); put("setupHash", s.setupHash); put("contextTokens", s.contextTokens)
             put("lastLifeSeq", s.lastLifeSeq); put("freshFrom", s.freshFrom); put("freshCount", s.freshCount); put("lastLineSeq", s.lastLineSeq)
             put("archived", if (s.archived) 1 else 0); put("createdAt", s.createdAt); put("lastTurnAt", s.lastTurnAt)
+            put("readOnlyRole", s.readOnlyRole)
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -161,7 +174,8 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         nativeChatId = c.str("nativeChatId"), place = c.str("place"), chatId = c.strOrNull("chatId"), taskId = c.strOrNull("taskId"),
         title = c.str("title"), listed = c.int("listed") == 1, setupHash = c.str("setupHash"), contextTokens = c.long("contextTokens"),
         lastLifeSeq = c.long("lastLifeSeq"), freshFrom = c.strOrNull("freshFrom"), freshCount = c.int("freshCount"), lastLineSeq = c.long("lastLineSeq"),
-        archived = c.int("archived") == 1, createdAt = c.long("createdAt"), lastTurnAt = c.long("lastTurnAt")
+        archived = c.int("archived") == 1, createdAt = c.long("createdAt"), lastTurnAt = c.long("lastTurnAt"),
+        readOnlyRole = c.strOrNull("readOnlyRole")
     )
 
     // ------------------------------------------------------------------ chats and lines (docs/teams/03-conversations.md)
@@ -238,7 +252,37 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     // ------------------------------------------------------------------ project runs
 
     /** Store a validated, immutable-roster project-run snapshot. */
-    fun putProjectRun(run: ProjectRun) {
+    /** Run a group of Teams storage mutations as one durable SQLite transaction. Nested calls share the outer transaction. */
+    fun <T> transaction(block: () -> T): T {
+        val db = writableDatabase
+        val depth = transactionDepth.get()
+        val outermost = depth == 0
+        if (outermost) {
+            transactionRollbackOnly.set(false)
+            db.beginTransaction()
+        }
+        transactionDepth.set(depth + 1)
+        try {
+            val result = block()
+            if (outermost && !transactionRollbackOnly.get()) db.setTransactionSuccessful()
+            return result
+        } catch (failure: Throwable) {
+            transactionRollbackOnly.set(true)
+            throw failure
+        } finally {
+            transactionDepth.set(depth)
+            if (outermost) {
+                try {
+                    db.endTransaction()
+                } finally {
+                    transactionRollbackOnly.set(false)
+                    transactionDepth.set(0)
+                }
+            }
+        }
+    }
+
+    fun putProjectRun(run: ProjectRun) = transaction {
         ai.antigem.data.teams.project.ProjectRunPolicy.validateRun(run)?.let { error(it) }
         projectRun(run.id)?.let { existing ->
             ai.antigem.data.teams.project.ProjectRunPolicy.validateUpdate(existing, run)?.let { error(it) }
@@ -250,6 +294,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
             put("status", run.status)
             put("updatedAt", run.updatedAt)
         }, SQLiteDatabase.CONFLICT_REPLACE)
+        Unit
     }
 
     /** A corrupt/future snapshot is preserved in SQLite but not returned as a usable run. */
@@ -296,6 +341,13 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
 
     fun task(id: String): ai.antigem.data.teams.TeamTask? =
         readableDatabase.query("tasks", null, "id = ?", arrayOf(id), null, null, null).use { c -> if (c.moveToNext()) taskOf(c) else null }
+
+    /** Removes an un-dispatched task during an atomic project-plan materialization rollback. */
+    fun deleteTask(id: String) {
+        writableDatabase.delete("letters", "taskId = ?", arrayOf(id))
+        writableDatabase.delete("activity", "taskId = ?", arrayOf(id))
+        writableDatabase.delete("tasks", "id = ?", arrayOf(id))
+    }
 
     fun taskByNum(num: Int): ai.antigem.data.teams.TeamTask? =
         readableDatabase.query("tasks", null, "num = ?", arrayOf(num.toString()), null, null, null).use { c -> if (c.moveToNext()) taskOf(c) else null }
@@ -455,21 +507,26 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
         tokensCacheCreation: Long = 0,
         tokensReasoning: Long = 0,
         tokensTotal: Long = 0,
-        apiCalls: Int = 0
+        apiCalls: Int = 0,
+        projectRunId: String? = null,
+        taskId: String? = null
     ) {
         writableDatabase.insert("usage", null, ContentValues().apply {
             put("turnId", turnId); put("memberId", memberId); put("place", place); put("tokensIn", tokensIn)
             put("tokensOut", tokensOut); put("tokensCached", tokensCached); cost?.let { put("cost", it) }
             put("providerId", providerId); put("modelId", modelId); put("usageSource", usageSource)
             put("tokensCacheCreation", tokensCacheCreation); put("tokensReasoning", tokensReasoning)
-            put("tokensTotal", tokensTotal); put("apiCalls", apiCalls); put("at", System.currentTimeMillis())
+            put("tokensTotal", tokensTotal); put("apiCalls", apiCalls)
+            put("projectRunId", projectRunId); put("taskId", taskId)
+            put("at", System.currentTimeMillis())
         })
     }
 
     /** A source-aware usage rollup. Legacy rows stay in unknownTurns and are excluded from token totals. */
-    fun usageOverview(since: Long = 0, memberId: String? = null): UsageOverview {
+    fun usageOverview(since: Long = 0, memberId: String? = null, projectRunId: String? = null): UsageOverview {
         val memberFilter = if (memberId == null) "" else " AND memberId = ?"
-        val args = if (memberId == null) arrayOf(since.toString()) else arrayOf(since.toString(), memberId)
+        val projectRunFilter = if (projectRunId == null) "" else " AND projectRunId = ?"
+        val args = listOfNotNull(since.toString(), memberId, projectRunId).toTypedArray()
         val sql = """
             SELECT
                 COUNT(*),
@@ -485,7 +542,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
                 SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(cost, 0) ELSE 0 END),
                 SUM(CASE WHEN usageSource IN ('provider_reported', 'estimated', 'mixed') THEN COALESCE(apiCalls, 0) ELSE 0 END)
             FROM usage
-            WHERE at >= ?$memberFilter
+            WHERE at >= ?$memberFilter$projectRunFilter
         """.trimIndent()
         return readableDatabase.rawQuery(sql, args).use { c ->
             if (!c.moveToFirst()) return@use UsageOverview()
@@ -607,7 +664,7 @@ class TeamsDb(context: Context, file: File) : SQLiteOpenHelper(context, file.abs
     private fun Cursor.long(col: String): Long = getLong(getColumnIndexOrThrow(col))
 
     companion object {
-        const val VERSION = 8
+        const val VERSION = 10
 
         val SCHEMA_V1 = listOf(
             """CREATE TABLE chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT, memberIds TEXT NOT NULL, hostId TEXT,

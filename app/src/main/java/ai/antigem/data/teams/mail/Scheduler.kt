@@ -5,6 +5,7 @@ import ai.antigem.data.teams.Letter
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.chats.ChatTurns
 import ai.antigem.data.teams.health.MemberHealth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -138,12 +139,17 @@ object Scheduler {
             val m = c.member(memberId)
             if (m == null) { c.db.markDelivered(letters.map { it.id }); continue }
             if (c.isPaused(m)) continue
-            if (!MemberHealth.check(c.vm, m).ok) continue
             val lock = c.memberLocks.getOrPut(m.id) { Mutex() }
             if (lock.isLocked) continue // busy in a DM: answers when free
             val first = letters.minWith(compareBy({ it.priority }, { it.createdAt }))
             val place = placeOf(first)
             val batch = letters.filter { placeOf(it) == place }
+            val hasProjectWork = batch.any { letter ->
+                letter.taskId?.let { c.db.task(it)?.projectRunId != null } == true
+            }
+            // Project TaskTurns validates the immutable captured provider/model snapshot itself.
+            // Mixed batches are safe too: each ordinary task performs its own health check in sessionFor.
+            if (!hasProjectWork && !MemberHealth.check(c.vm, m).ok) continue
             if (low && !userWork(batch)) continue
             // the daily budget: work the user didn't directly ask for waits (docs/teams/09-safety.md § Budgets)
             if (!userWork(batch) && ai.antigem.data.teams.safety.Budget.exhausted()) {
@@ -155,18 +161,51 @@ object Scheduler {
             }
             first.chatId?.let { runningChat[m.id] = it }
             running[m.id] = c.scope.launch {
+                val retryTaskIds = linkedSetOf<String>()
+                val redispatchTaskIds = linkedSetOf<String>()
                 try {
                     // a DM answer takes the member's lock itself (TeamTurns.answerInDm)
                     val dmAnswer = first.taskId == null && first.chatId == null && c.db.session(first.replyToSession.orEmpty())?.chatId == null
                     when {
                         dmAnswer -> ChatTurns.run(m, batch)
-                        first.taskId != null -> lock.withLock { ai.antigem.data.teams.tasks.TaskTurns.run(m, batch) }
+                        first.taskId != null -> lock.withLock {
+                            // A place batch can contain several independent tasks. Run each task's
+                            // letters separately so processing one cannot consume the others.
+                            batch.filter { it.taskId != null }
+                                .groupBy { it.taskId!! }
+                                .forEach { (taskId, taskLetters) ->
+                                    try {
+                                        when (ai.antigem.data.teams.tasks.TaskTurns.run(m, taskLetters)) {
+                                            ai.antigem.data.teams.tasks.TaskTurns.RunResult.RETRY -> retryTaskIds += taskId
+                                            ai.antigem.data.teams.tasks.TaskTurns.RunResult.REDISPATCH -> redispatchTaskIds += taskId
+                                            ai.antigem.data.teams.tasks.TaskTurns.RunResult.NONE -> Unit
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Throwable) {
+                                        Log.w(TAG, "task $taskId turn: ${failure.message}")
+                                    }
+                                }
+                        }
                         else -> lock.withLock { ChatTurns.run(m, batch) }
                     }
                 } catch (t: Throwable) {
                     Log.w(TAG, "turn of ${m.name}: ${t.message}")
                 } finally {
-                    c.db.markDelivered(batch.map { it.id })
+                    try {
+                        c.db.markDelivered(batch.map { it.id })
+                    } catch (failure: Exception) {
+                        Log.w(TAG, "could not acknowledge task batch for ${m.name}: ${failure.message}")
+                    }
+                    // Redispatch a TODO task when the old owner turn discovered a superseded assignment
+                    // (including A→B→A). Retry only when the owner turn explicitly requested another attempt.
+                    // dispatchIfReady atomically deduplicates pending start letters by task and owner.
+                    (retryTaskIds + redispatchTaskIds).forEach { taskId ->
+                        runCatching {
+                            c.db.task(taskId)?.takeIf { it.status == ai.antigem.data.teams.TaskStatus.TODO }
+                                ?.let { ai.antigem.data.teams.tasks.TaskEngine.dispatchIfReady(it) }
+                        }.onFailure { failure -> Log.w(TAG, "could not redispatch task $taskId: ${failure.message}") }
+                    }
                     running.remove(m.id)
                     runningChat.remove(m.id)
                     kick()

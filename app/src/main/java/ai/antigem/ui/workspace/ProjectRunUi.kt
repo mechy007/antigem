@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,14 +34,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ai.antigem.data.teams.Member
+import ai.antigem.data.teams.TaskStatus
 import ai.antigem.data.teams.TeamCore
 import ai.antigem.data.teams.project.AssignmentMode
 import ai.antigem.data.teams.project.AssignmentPriority
 import ai.antigem.data.teams.project.ProjectRun
 import ai.antigem.data.teams.project.ProjectRunRepository
+import ai.antigem.data.teams.project.ProjectRunCoordinator
+import ai.antigem.data.teams.project.ProjectRunStatus
+import ai.antigem.data.teams.project.ProjectPlanPolicy
 import ai.antigem.data.teams.project.PlanningProviderPolicy
 import ai.antigem.domain.model.AgentKind
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,6 +109,28 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
     val byId = remember(members) { members.associateBy { it.id } }
     val boss = byId[run.planningMemberId]
     val workers = run.workers.map { snapshot -> byId[snapshot.memberId] }
+    val teamVersion by TeamCore.version.collectAsState()
+    val usage = remember(run.id, teamVersion) {
+        if (TeamCore.attached) TeamCore.projectRunUsageOverview(run.id)
+        else ai.antigem.data.teams.store.TeamsDb.UsageOverview()
+    }
+    val projectTasks = remember(run.id, run.updatedAt) {
+        if (TeamCore.attached) {
+            TeamCore.db.tasks(
+                "projectRunId = ?",
+                arrayOf(run.id),
+                limit = ProjectPlanPolicy.MAX_TASKS * ai.antigem.data.teams.tasks.TaskEngine.MAX_TASKS_PER_ROOT + 1
+            )
+        } else emptyList()
+    }
+    val allProjectTasksDone = projectTasks.isNotEmpty() && projectTasks.all { it.status == TaskStatus.DONE }
+    val scope = TeamCore.scope
+    val runningRunIds by ProjectRunCoordinator.runningRuns.collectAsState()
+    val busy = run.id in runningRunIds
+    var reviewOpen by remember(run.id) { mutableStateOf(false) }
+    var acceptanceIssuesExpanded by remember(run.id) { mutableStateOf(false) }
+    var error by remember(run.id, run.updatedAt) { mutableStateOf<String?>(run.planningError) }
+
     Card {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -113,13 +139,22 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
             Text(run.objective, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(
                 "Boss · " + (boss?.name ?: "Unavailable member") + " · " + run.planningModel.agentId +
-                    " · " + run.planningModel.modelId.ifBlank { "default model" },
+                    " · " + run.planningModel.modelId,
                 style = MaterialTheme.typography.bodySmall
             )
             Text(
                 "Workers · " + workers.joinToString { it?.name ?: "Unavailable member" },
                 style = MaterialTheme.typography.bodySmall
             )
+            if (usage.turns > 0) {
+                Text(
+                    "Token usage · ${usage.totalTokens} known · ${usage.inputTokens} input · ${usage.outputTokens} output · " +
+                        "${usage.turns} turns" +
+                        (if (usage.unknownTurns > 0) " · ${usage.unknownTurns} unmeasured" else ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
                 run.assignmentMode.replaceFirstChar { it.uppercase() } + " · " +
                     run.priority.replaceFirstChar { it.uppercase() } + " · " + run.status.replace('_', ' '),
@@ -133,8 +168,233 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                     Text("• " + criterion, style = MaterialTheme.typography.bodySmall)
                 }
             }
+            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            when {
+                run.planAcceptedAt != null -> {
+                    Text(
+                        "Approved plan · ${run.plan?.tasks?.size ?: 0} tasks · execution is handled by the Teams scheduler",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    run.finalAcceptanceSummary?.let {
+                        Text("Planning Model acceptance · $it", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (run.finalAcceptanceIssues.isNotEmpty()) {
+                        OutlinedButton(onClick = { acceptanceIssuesExpanded = !acceptanceIssuesExpanded }) {
+                            Text(if (acceptanceIssuesExpanded) "Hide acceptance issues" else "Show ${run.finalAcceptanceIssues.size} acceptance issues")
+                        }
+                        if (acceptanceIssuesExpanded) {
+                            run.finalAcceptanceIssues.forEachIndexed { index, issue ->
+                                Text("${index + 1}. $issue", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    if (allProjectTasksDone && run.status != ProjectRunStatus.COMPLETED) {
+                        Text(
+                            "All worker tasks are DONE. The project is not complete until the Planning Model accepts the result.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                error = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        ProjectRunCoordinator.finalAcceptance(run.id)
+                                    }
+                                    result.onFailure { error = it.message ?: "Final acceptance could not be completed." }
+                                    TeamCore.bump()
+                                }
+                            }
+                        ) { Text(if (busy) "Checking acceptance…" else "Planning Model · final acceptance") }
+                    } else if (run.status !in setOf(ProjectRunStatus.COMPLETED, ProjectRunStatus.FAILED, ProjectRunStatus.CANCELLED)) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                error = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        ProjectRunCoordinator.approvePlan(run.id)
+                                    }
+                                    result.onFailure { error = it.message ?: "Could not resume worker dispatch." }
+                                    TeamCore.bump()
+                                }
+                            }
+                        ) { Text(if (busy) "Resuming…" else "Resume pending dispatch") }
+                    }
+                }
+                run.plan != null -> {
+                    Text(
+                        "Proposed plan · ${run.plan.tasks.size} tasks · waiting for your approval",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { reviewOpen = true }, enabled = !busy) { Text("Review and approve plan") }
+                }
+                else -> {
+                    Button(
+                        enabled = !busy && (run.status == ProjectRunStatus.PLANNING || run.status == ProjectRunStatus.BLOCKED),
+                        onClick = {
+                            error = null
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) { ProjectRunCoordinator.generatePlan(run.id) }
+                                result.onFailure { error = it.message ?: "Planning failed." }
+                                TeamCore.bump()
+                            }
+                        }
+                    ) { Text(if (busy) "Planning…" else "Ask Planning Model to create plan") }
+                }
+            }
         }
     }
+
+    if (reviewOpen && run.plan != null) {
+        ProjectPlanReviewDialog(
+            run = run,
+            members = members,
+            busy = busy,
+            error = error,
+            onDismiss = { reviewOpen = false },
+            onApprove = { assignments, fallbackTaskIds, reviewTaskIds ->
+                error = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        ProjectRunCoordinator.approvePlan(run.id, assignments, fallbackTaskIds, reviewTaskIds)
+                    }
+                    result.onSuccess { reviewOpen = false }.onFailure {
+                        error = it.message ?: "The handoff was interrupted. The saved plan and task IDs are retained; retry will resume the handoff."
+                    }
+                    TeamCore.bump()
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProjectPlanReviewDialog(
+    run: ProjectRun,
+    members: List<Member>,
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onApprove: (Map<String, String?>, Set<String>, Set<String>) -> Unit
+) {
+    val plan = run.plan ?: return
+    val workers = remember(members, run.workers) {
+        run.workers.mapNotNull { snapshot -> members.firstOrNull { it.id == snapshot.memberId } }
+    }
+    var assignments by remember(run.id, run.planGeneratedAt) {
+        mutableStateOf(plan.tasks.associate { it.id to it.selectedWorkerId })
+    }
+    var fallbackTaskIds by remember(run.id, run.planGeneratedAt) {
+        mutableStateOf(plan.tasks.filter { it.fallbackAllowed }.map { it.id }.toSet())
+    }
+    var reviewTaskIds by remember(run.id, run.planGeneratedAt) {
+        mutableStateOf(plan.tasks.filter { it.requiresReview }.map { it.id }.toSet())
+    }
+    val manualMissing = run.assignmentMode == AssignmentMode.MANUAL &&
+        plan.tasks.any { assignments[it.id].isNullOrBlank() }
+    val validSelections = plan.tasks.all { task ->
+        val selected = assignments[task.id]
+        selected == null || workers.any { it.id == selected }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Review Planning Model proposal") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(plan.summary, style = MaterialTheme.typography.bodyMedium)
+                if (plan.risks.isNotEmpty()) {
+                    Text("Risks to consider", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    plan.risks.forEach { Text("• " + it, style = MaterialTheme.typography.bodySmall) }
+                }
+                Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Proposed tasks", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                plan.tasks.forEachIndexed { index, task ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${index + 1}. ${task.title}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(task.brief, style = MaterialTheme.typography.bodySmall)
+                        Text("Category · " + task.primaryCategory.replace('_', ' '), style = MaterialTheme.typography.labelSmall)
+                        Text("Done when · " + task.doneWhen, style = MaterialTheme.typography.bodySmall)
+                        if (task.dependencies.isNotEmpty()) {
+                            Text("Depends on · " + task.dependencies.joinToString(), style = MaterialTheme.typography.labelSmall)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = task.id in reviewTaskIds,
+                                enabled = !busy,
+                                onCheckedChange = { checked ->
+                                    reviewTaskIds = if (checked) reviewTaskIds + task.id else reviewTaskIds - task.id
+                                }
+                            )
+                            Text("Require independent peer review", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (run.assignmentMode != AssignmentMode.AUTOMATIC) {
+                            Text(
+                                if (run.assignmentMode == AssignmentMode.MANUAL) "Choose a worker" else "Optional worker lock",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (run.assignmentMode == AssignmentMode.HYBRID) {
+                                    FilterChip(
+                                        selected = assignments[task.id] == null,
+                                        onClick = {
+                                            assignments = assignments + (task.id to null)
+                                            fallbackTaskIds = fallbackTaskIds - task.id
+                                        },
+                                        enabled = !busy,
+                                        label = { Text("Automatic") }
+                                    )
+                                }
+                                workers.forEach { worker ->
+                                    FilterChip(
+                                        selected = assignments[task.id] == worker.id,
+                                        onClick = { assignments = assignments + (task.id to worker.id) },
+                                        enabled = !busy,
+                                        label = { Text(worker.name) }
+                                    )
+                                }
+                            }
+                            if (!assignments[task.id].isNullOrBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = task.id in fallbackTaskIds,
+                                        enabled = !busy,
+                                        onCheckedChange = { checked ->
+                                            fallbackTaskIds = if (checked) fallbackTaskIds + task.id else fallbackTaskIds - task.id
+                                        }
+                                    )
+                                    Text("Allow another eligible worker if this selection is unavailable when you approve the plan", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    if (index != plan.tasks.lastIndex) Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                Text(
+                    "Approval creates the tasks in AntiGem, attaches dependencies, then queues ready workers. It does not approve deployments, publishing, payments, or other outward actions.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy && !manualMissing && validSelections,
+                onClick = { onApprove(assignments, fallbackTaskIds.intersect(assignments.filterValues { !it.isNullOrBlank() }.keys), reviewTaskIds) }
+            ) { Text(if (busy) "Creating tasks…" else "Approve plan and start workers") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Not now") } }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -159,7 +419,7 @@ private fun ProjectRunCreateDialog(
     var criteriaText by rememberSaveable { mutableStateOf("Build succeeds\nTests pass\nNo regressions in existing features") }
     var mode by rememberSaveable { mutableStateOf(AssignmentMode.AUTOMATIC) }
     var priority by rememberSaveable { mutableStateOf(AssignmentPriority.BALANCED) }
-    var saving by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val requiredCount = workerCount.toIntOrNull() ?: 2
 
@@ -249,7 +509,8 @@ private fun ProjectRunCreateDialog(
                         Column(Modifier.weight(1f)) {
                             Text(member.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                member.agentKind.name + " · " + member.workChoice.model.ifBlank { "default model" },
+                                member.agentKind.name + " · " + member.workChoice.model.ifBlank { "default model" } +
+                                    " · generalist capability profile",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

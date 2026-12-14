@@ -156,7 +156,14 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
                 Section(L.teams.tasksUi.nameAsks(TaskEngine.nameOf(t.owner))) {
                     Text(q, style = MaterialTheme.typography.bodyMedium)
                     OutlinedTextField(value = answer, onValueChange = { answer = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text(L.teams.tasksUi.yourAnswer) })
-                    TextButton(enabled = answer.isNotBlank(), onClick = { TaskEngine.answer(t, answer.trim(), "user"); answer = "" }) { Text(L.teams.tasksUi.sendAnswer) }
+                    TextButton(enabled = answer.isNotBlank(), onClick = {
+                        if (TaskEngine.answer(t, answer.trim(), "user")) {
+                            answer = ""
+                            reassignError = null
+                        } else {
+                            reassignError = "The task changed before the answer was saved. Refresh its status and try again if it is still waiting."
+                        }
+                    }) { Text(L.teams.tasksUi.sendAnswer) }
                 }
             }
             if (t.evidence.isNotBlank() || t.result.isNotBlank()) Section(L.teams.tasksUi.report) {
@@ -181,9 +188,15 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
             Spacer(Modifier.height(12.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 t.sessionId?.let { sid -> OutlinedButton(onClick = { onOpenWork(sid) }) { Text(L.teams.tasksUi.openWork) } }
-                if (t.status == TaskStatus.FAILED || t.status == TaskStatus.CANCELLED) OutlinedButton(onClick = { TaskEngine.retry(t.id) }) { Text(L.teams.tasksUi.retry) }
+                if (t.status == TaskStatus.FAILED || t.status == TaskStatus.CANCELLED) OutlinedButton(onClick = {
+                    if (!TaskEngine.retry(t.id)) reassignError = "The task changed before retry could be scheduled. Refresh and try again."
+                    else reassignError = null
+                }) { Text(L.teams.tasksUi.retry) }
                 if (!t.settled) OutlinedButton(onClick = { reassign = true }) { Text(L.teams.tasksUi.giveToSomeoneElse) }
-                if (!t.settled) OutlinedButton(onClick = { TaskEngine.cancel(t.id) }) { Text(L.teams.tasksUi.cancel) }
+                if (!t.settled) OutlinedButton(onClick = {
+                    if (!TaskEngine.cancel(t.id)) reassignError = "The task changed before cancellation completed. Refresh its status and try again."
+                    else reassignError = null
+                }) { Text(L.teams.tasksUi.cancel) }
             }
             Spacer(Modifier.height(40.dp))
         }
@@ -194,7 +207,14 @@ fun TaskPage(vm: ChatViewModel, taskId: String, onBack: () -> Unit, onTask: (Str
             t.projectRunId == null -> null
             else -> TeamCore.db.projectRun(t.projectRunId)?.workerMemberIds?.toSet().orEmpty()
         }
-        val assignable = members.filter { member -> member.id != t.owner && (runWorkers == null || member.id in runWorkers) }
+        val confirmsManualPlaceholder = t.projectRunId != null &&
+            t.assignmentMode == ai.antigem.data.teams.project.AssignmentMode.MANUAL &&
+            t.assignmentSource == "manual_pending_user"
+        val assignable = members.filter { member ->
+            (member.id != t.owner || confirmsManualPlaceholder) &&
+                member.id != t.reviewer &&
+                (runWorkers == null || member.id in runWorkers)
+        }
         MemberPickDialog(assignable, onDismiss = { reassign = false }) { m ->
             TaskEngine.reassign(t.id, m.id, actor = "user").fold(
                 onSuccess = {

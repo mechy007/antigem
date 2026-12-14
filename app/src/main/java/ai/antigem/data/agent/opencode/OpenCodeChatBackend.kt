@@ -649,6 +649,25 @@ class OpenCodeChatBackend(
         store.currentConversation.value = conv.copy(workspaceUri = if (path.startsWith("file://")) path else "file://$path")
     }
 
+    data class NativeSessionMetadata(val modelId: String?, val variant: String?)
+
+    /** Reads authoritative metadata from OpenCode's native session endpoint. Null means confirmed missing. */
+    suspend fun nativeSessionMetadata(id: String): NativeSessionMetadata? {
+        val result = client.get("/session/$id")
+        val payload = result.getOrElse { failure ->
+            val message = failure.message.orEmpty()
+            if (Regex("(?i)(\\b404\\b|not found|no session)").containsMatchIn(message)) return null
+            throw failure
+        }
+        val session = payload.obj().o("data")
+            ?: error("OpenCode returned an empty native-session lookup for '$id'.")
+        val model = session.o("model")
+        return NativeSessionMetadata(
+            modelId = OpenCodeTranscript.modelRef(model),
+            variant = model.str("variant")
+        )
+    }
+
     override fun selectConversation(id: String) {
         val conv = _conversations.value.find { it.id == id }
             ?: Conversation(id = id, title = L.agent.openCodeChatBackend.opencodeChat, sessionId = id, agent = AgentKind.OPENCODE)

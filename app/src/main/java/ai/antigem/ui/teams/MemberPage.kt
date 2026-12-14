@@ -84,6 +84,8 @@ fun MemberPage(
     val pager = rememberPagerState(initialPage = tab) { 3 }
     LaunchedEffect(pager.currentPage) { tab = pager.currentPage }
     var confirmDelete by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
@@ -157,16 +159,29 @@ fun MemberPage(
         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(L.teams.member.cancel) } }
     )
     if (confirmDelete) AlertDialog(
-        onDismissRequest = { confirmDelete = false },
+        onDismissRequest = { if (!deleting) confirmDelete = false },
         title = { Text(L.teams.member.deleteName(m.name)) },
-        text = { Text(L.teams.member.itsPersonalityMemoryAndNotesAre(MemberHealth.agentName(m.agentKind))) },
+        text = { Text(deleteError ?: L.teams.member.itsPersonalityMemoryAndNotesAre(MemberHealth.agentName(m.agentKind))) },
         confirmButton = {
-            Button(onClick = {
-                confirmDelete = false
-                scope.launch { TeamCore.deleteMember(m.id); onDeleted() }
-            }) { Text(L.teams.member.delete) }
+            Button(enabled = !deleting, onClick = {
+                scope.launch {
+                    deleting = true
+                    deleteError = null
+                    try {
+                        TeamCore.deleteMember(m.id)
+                        confirmDelete = false
+                        onDeleted()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        deleteError = failure.message ?: "The member could not be deleted. Retry after the OpenCode agent cleanup succeeds."
+                    } finally {
+                        deleting = false
+                    }
+                }
+            }) { Text(if (deleting) "Deleting…" else L.teams.member.delete) }
         },
-        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(L.teams.member.cancel) } }
+        dismissButton = { TextButton(enabled = !deleting, onClick = { confirmDelete = false }) { Text(L.teams.member.cancel) } }
     )
 }
 
