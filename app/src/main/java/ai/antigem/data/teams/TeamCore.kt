@@ -206,8 +206,13 @@ object TeamCore {
         memberId: String,
         userWork: Boolean,
         usage: TurnRunner.UsageSummary? = null,
-        providerId: String? = null
+        providerId: String? = null,
+        taskId: String? = null,
+        projectRunId: String? = null
     ) {
+        val task = taskId?.let { db.task(it) }
+        val attributedProjectRunId = projectRunId ?: task?.projectRunId
+            ?: task?.rootId?.let { rootId -> db.task(rootId)?.projectRunId }
         db.addUsage(
             turnId = UUID.randomUUID().toString(),
             memberId = memberId,
@@ -222,7 +227,9 @@ object TeamCore {
             tokensCacheCreation = usage?.cacheCreationTokens ?: 0,
             tokensReasoning = usage?.reasoningTokens ?: 0,
             tokensTotal = usage?.totalTokens ?: 0,
-            apiCalls = usage?.requestCount ?: 0
+            apiCalls = usage?.requestCount ?: 0,
+            projectRunId = attributedProjectRunId,
+            taskId = taskId
         )
         bump()
     }
@@ -230,6 +237,14 @@ object TeamCore {
     /** Team usage overview for the selected time window; unavailable before Teams storage is attached. */
     fun usageOverview(since: Long = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000): TeamsDb.UsageOverview =
         if (attached) db.usageOverview(since) else TeamsDb.UsageOverview()
+
+    /** Source-aware usage for one project run; cached input remains a subset of input tokens. */
+    fun projectRunUsageOverview(
+        projectRunId: String,
+        since: Long = 0L
+    ): TeamsDb.UsageOverview =
+        if (attached) db.usageOverview(since = since, projectRunId = projectRunId)
+        else TeamsDb.UsageOverview()
 
     /** Teams ⋮ → Pause all / Resume all: running turns stop and go back to the mailbox; DMs the user writes still answer. */
     fun setPausedAll(paused: Boolean) {
