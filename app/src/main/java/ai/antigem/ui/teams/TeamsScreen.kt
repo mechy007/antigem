@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -73,6 +75,7 @@ sealed interface TeamsRoute {
     data class ChatRoute(val id: String) : TeamsRoute
     data class TaskRoute(val id: String) : TeamsRoute
     data object Routines : TeamsRoute
+    data object ProjectRuns : TeamsRoute
     /** A team from a template (null) or an imported file, for the user to review. */
     data class Plan(val imported: ai.antigem.data.teams.share.TeamPlan?) : TeamsRoute
 }
@@ -132,7 +135,7 @@ fun TeamsScreen(vm: ChatViewModel, isVisible: Boolean, onClose: () -> Unit, onSh
                     onOpenChat = openChat, onNewChat = newChat,
                     onTeam = { stack.add(TeamsRoute.TeamRoute(it)) }, onChatRoute = { stack.add(TeamsRoute.ChatRoute(it)) },
                     onTask = { stack.add(TeamsRoute.TaskRoute(it)) }, onRoutines = { stack.add(TeamsRoute.Routines) },
-                    onPlan = { stack.add(TeamsRoute.Plan(it)) }
+                    onProjectRuns = { stack.add(TeamsRoute.ProjectRuns) }, onPlan = { stack.add(TeamsRoute.Plan(it)) }
                 )
                 is TeamsRoute.MemberPage -> MemberPage(
                     vm = vm, memberId = r.id, onBack = { popIf(r) },
@@ -149,6 +152,22 @@ fun TeamsScreen(vm: ChatViewModel, isVisible: Boolean, onClose: () -> Unit, onSh
                 is TeamsRoute.Plan -> TeamPlanPage(vm = vm, imported = r.imported, onBack = { popIf(r) },
                     onCreated = { popIf(r) })
                 TeamsRoute.Routines -> RoutinesPage(onBack = { popIf(r) }, onChat = { stack.add(TeamsRoute.ChatRoute(it)) })
+                TeamsRoute.ProjectRuns -> {
+                    Column(Modifier.fillMaxSize()) {
+                        TeamsTopBar(title = "Project runs", onBack = { popIf(r) })
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                            ai.antigem.ui.workspace.ProjectRunsSection(
+                                workspaceRef = null,
+                                initialObjective = "",
+                                onError = { message ->
+                                    ai.antigem.ui.components.AppToastHelper.showToast(
+                                        message, ai.antigem.ui.components.ChatToastType.ERROR
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
                 is TeamsRoute.TeamRoute -> TeamPage(vm = vm, teamId = r.id, isVisible = isVisible, onBack = { popIf(r) },
                     onMember = { stack.add(TeamsRoute.MemberPage(it)) })
                 is TeamsRoute.ChatRoute -> TeamChatPage(chatId = r.id, isVisible = isVisible, onBack = { popIf(r) })
@@ -166,7 +185,8 @@ fun TeamsScreen(vm: ChatViewModel, isVisible: Boolean, onClose: () -> Unit, onSh
 private fun TeamsHome(
     vm: ChatViewModel, onClose: () -> Unit, onMember: (String) -> Unit, onNewMember: () -> Unit, onSettings: () -> Unit,
     onOpenChat: (TeamSession) -> Unit, onNewChat: (Member) -> Unit, onTeam: (String) -> Unit, onChatRoute: (String) -> Unit,
-    onTask: (String) -> Unit, onRoutines: () -> Unit, onPlan: (ai.antigem.data.teams.share.TeamPlan?) -> Unit
+    onTask: (String) -> Unit, onRoutines: () -> Unit, onProjectRuns: () -> Unit,
+    onPlan: (ai.antigem.data.teams.share.TeamPlan?) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var exportAll by remember { mutableStateOf(false) }
@@ -191,6 +211,7 @@ private fun TeamsHome(
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = L.teams.screen.more) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(L.teams.screen.routines) }, onClick = { menu = false; onRoutines() })
+                    DropdownMenuItem(text = { Text("Project runs") }, onClick = { menu = false; onProjectRuns() })
                     DropdownMenuItem(text = { Text(L.teams.screen.importATeam) }, onClick = { menu = false; importer.launch(arrayOf("*/*")) })
                     if (members.isNotEmpty()) DropdownMenuItem(text = { Text(L.teams.screen.exportEveryone) }, onClick = { menu = false; exportAll = true })
                     DropdownMenuItem(text = { Text(L.teams.screen.settings) }, onClick = { menu = false; onSettings() })
