@@ -109,6 +109,11 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
     val byId = remember(members) { members.associateBy { it.id } }
     val boss = byId[run.planningMemberId]
     val workers = run.workers.map { snapshot -> byId[snapshot.memberId] }
+    val teamVersion by TeamCore.version.collectAsState()
+    val usage = remember(run.id, teamVersion) {
+        if (TeamCore.attached) TeamCore.projectRunUsageOverview(run.id)
+        else ai.antigem.data.teams.store.TeamsDb.UsageOverview()
+    }
     val projectTasks = remember(run.id, run.updatedAt) {
         if (TeamCore.attached) {
             TeamCore.db.tasks(
@@ -141,6 +146,15 @@ private fun ProjectRunCard(run: ProjectRun, members: List<Member>) {
                 "Workers · " + workers.joinToString { it?.name ?: "Unavailable member" },
                 style = MaterialTheme.typography.bodySmall
             )
+            if (usage.turns > 0) {
+                Text(
+                    "Token usage · ${usage.totalTokens} known · ${usage.inputTokens} input · ${usage.outputTokens} output · " +
+                        "${usage.turns} turns" +
+                        (if (usage.unknownTurns > 0) " · ${usage.unknownTurns} unmeasured" else ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
                 run.assignmentMode.replaceFirstChar { it.uppercase() } + " · " +
                     run.priority.replaceFirstChar { it.uppercase() } + " · " + run.status.replace('_', ' '),
