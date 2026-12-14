@@ -42,7 +42,7 @@ Markdown go through one helper (temp file + rename) and are journaled in `growth
 | `needs` | id, kind (approval/question/cant_work/proposal/budget/failure), memberId, taskId, chatId, payload, level, createdAt, resolvedAt |
 | `routines` | id, memberId, schedule, instructions, postTo, notify, alsoAtNight, paused, lastRunAt, nextRunAt, stats |
 | `activity` | seq, at, kind, memberId, teamId, chatId, taskId, text (the level-0 feed) |
-| `usage` | turnId, memberId, place, tokensIn, tokensOut, tokensCached, cost, at |
+| `usage` | turnId, memberId, place, providerId, modelId, tokensIn, tokensOut, tokensCached, usageSource, cost, projectRunId, taskId, at |
 | `allow` | memberId, key (command prefix / tool), createdAt |
 
 SQLite schema is versioned by `TeamsDb.VERSION`; JSON files carry their own schema markers. Migrations are forward code changes and must be tested offline.
@@ -131,6 +131,12 @@ kotlinx-coroutines-test are already set up).
 - Later: read the VS Code Crew package (`antigem-crew: 1`) and OpenMausBot / BotMRR packages, mapping their fields.
 
 
-## Project-run persistence (Teams DB schema v8)
+## Project-run persistence and usage attribution (Teams DB schema v10)
 
-The development migration adds a `project_runs` table containing JSON snapshots of the objective, acceptance criteria, one Planning Model identity, 2–4 Working Model identities, assignment mode, priority and run state. The snapshot preserves each member provider/model selection so profile edits do not silently change an active run. Task rows add nullable project-run, category, assignment source, lock, fallback and reason fields; legacy tasks remain outside any project run. Task read/write mappings must remain symmetrical when these fields evolve.
+The v8 migration adds a `project_runs` table containing JSON snapshots of the objective, acceptance criteria, one Planning Model identity, 2–4 Working Model identities, assignment mode, priority and run state. The snapshot preserves each member provider/model selection so profile edits do not silently change an active run. Task rows add nullable project-run, category, assignment source, lock, fallback and reason fields; legacy tasks remain outside any project run. Task read/write mappings must remain symmetrical when these fields evolve.
+
+The v9 migration persists provider-enforced read-only planner/reviewer roles on sessions. The v10 migration adds nullable `projectRunId` and `taskId` attribution to usage rows and an index for project-run rollups. Existing usage rows remain unassigned; they are not retroactively attributed or counted as project usage.
+
+Every project Planning Model planning/final-acceptance turn is tagged with its run ID. Worker and peer-review turns are tagged with their task ID; the run ID is resolved from the task (or its root task). The existing source-aware usage ledger remains authoritative: provider-reported and estimated tokens are included with their source classification, while unknown usage is counted as an unmeasured turn and never presented as zero-token work. Cached input is a subset of input tokens, not an additional total.
+
+The Project Runs card displays the run's known token total, input/output split, total recorded turns, and unmeasured turns. This is accounting/visibility, not quota enforcement: it does not claim to predict provider billing or prevent provider limits from being reached.
