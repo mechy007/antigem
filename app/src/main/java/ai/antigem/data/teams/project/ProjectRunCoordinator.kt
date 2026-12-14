@@ -167,7 +167,8 @@ object ProjectRunCoordinator {
                     memberId = boss.id,
                     userWork = true,
                     usage = outcome.usage,
-                    providerId = agent.name
+                    providerId = agent.name,
+                    projectRunId = run.id
                 )
                 TeamCore.db.addLife(
                     boss.id,
@@ -530,7 +531,8 @@ object ProjectRunCoordinator {
                     memberId = boss.id,
                     userWork = true,
                     usage = outcome.usage,
-                    providerId = agent.name
+                    providerId = agent.name,
+                    projectRunId = run.id
                 )
                 TeamCore.db.addLife(
                     boss.id,
