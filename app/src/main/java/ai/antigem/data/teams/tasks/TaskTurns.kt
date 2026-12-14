@@ -301,7 +301,8 @@ object TaskTurns {
             m.id,
             userWork = c.db.task(t.rootId)?.requester == "user",
             usage = out.usage,
-            providerId = context.member.agentKind.name
+            providerId = context.member.agentKind.name,
+            taskId = t.id
         )
         val evidence = evidenceOf(msgs)
         c.db.putSession(row.copy(
@@ -425,7 +426,8 @@ object TaskTurns {
             m.id,
             userWork = c.db.task(t.rootId)?.requester == "user",
             usage = out.usage,
-            providerId = context.member.agentKind.name
+            providerId = context.member.agentKind.name,
+            taskId = t.id
         )
         val verdict = out.text.removePrefix("[${m.name}]").trim()
         c.db.addLife(m.id, "review of #${t.num}", "you answered: \"${verdict.take(200)}\"", sessionId = row.id)
